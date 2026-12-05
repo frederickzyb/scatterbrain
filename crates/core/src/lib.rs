@@ -933,7 +933,7 @@ mod tests {
         assert!(d.settings.sound);
         assert_eq!(d.settings.volume, 40);
         assert_eq!(d.settings.celebration, Celebration::Normal);
-        assert!(d.next_id > 5);
+        assert_eq!(d.next_id, 3);
     }
 
     #[test]

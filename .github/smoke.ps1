@@ -90,7 +90,7 @@ function DragFrames($x1, $y1, $x2, $y2, $steps, $ms, [string]$Name, $release = $
   if ($release) {
     Up
     $at = 0
-    foreach ($ms in 60, 150, 300, 600) { Start-Sleep -Milliseconds ($ms - $at); $at = $ms; Shot ("$Name-after{0}" -f $ms) }
+    foreach ($after in 60, 150, 300, 600) { Start-Sleep -Milliseconds ($after - $at); $at = $after; Shot ("$Name-after{0}" -f $after) }
   }
 }
 function CardRects {
