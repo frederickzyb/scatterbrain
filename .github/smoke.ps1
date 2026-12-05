@@ -90,7 +90,7 @@ function DragFrames($x1, $y1, $x2, $y2, $steps, $ms, [string]$Name, $release = $
   if ($release) {
     Up
     $at = 0
-    foreach ($t in 60, 150, 300, 600) { Start-Sleep -Milliseconds ($t - $at); $at = $t; Shot ("$Name-after{0}" -f $t) }
+    foreach ($ms in 60, 150, 300, 600) { Start-Sleep -Milliseconds ($ms - $at); $at = $ms; Shot ("$Name-after{0}" -f $ms) }
   }
 }
 function CardRects {
@@ -234,7 +234,7 @@ Up; Pause 400; Shot "sw-03-released-below-still-there"
 DragFrames ($L + 30) (ItemY 0) ($R - 20) (ItemY 0) 30 30 "sw-04-slow"
 DragFrames ($L + 30) (ItemY 0) ($R - 20) (ItemY 0) 4 8 "sw-05-flick"
 Pause 1500; Shot "sw-06-list-empty-after-clear"
-Click $cx (EntryY 0); foreach ($t in "Water the plants", "Call the bank", "Fix the bike") { Keys "$t{ENTER}"; Pause 200 }
+Click $cx (EntryY 0); foreach ($text in "Water the plants", "Call the bank", "Fix the bike") { Keys "$text{ENTER}"; Pause 200 }
 Shot "sw-07-three-added"
 DragFrames ($L + 30) (ItemY 0) ($R - 20) (ItemY 0) 10 12 "sw-08-combo3"
 DragFrames ($L + 30) (ItemY 0) ($R - 20) (ItemY 0) 10 12 "sw-09-combo4"

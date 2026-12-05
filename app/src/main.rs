@@ -491,7 +491,8 @@ impl App {
             return;
         }
         if !motion {
-            self.windows[&topic].set_particles(ModelRc::new(VecModel::from(Vec::<Particle>::new())));
+            self.windows[&topic]
+                .set_particles(ModelRc::new(VecModel::from(Vec::<Particle>::new())));
             return;
         }
         let n = (if cleared { 18 } else { 8 }) + self.combo as usize + (if lively { 3 } else { 0 });

@@ -113,12 +113,10 @@ pub fn item_ring(w: &TopicWindow, width: usize, height: usize) {
             }
         })
         .collect();
-    let m = Mask {
-        data,
-        w: bw,
-        h: bh,
-    };
-    w.set_item_halo(Image::from_rgba8_premultiplied(halo(m, ITEM_SIGMA, 0.8, rgb)));
+    let m = Mask { data, w: bw, h: bh };
+    w.set_item_halo(Image::from_rgba8_premultiplied(halo(
+        m, ITEM_SIGMA, 0.8, rgb,
+    )));
 }
 
 fn head_halo(rgb: (u8, u8, u8)) -> SharedPixelBuffer<Rgba8Pixel> {
