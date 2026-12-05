@@ -56,12 +56,11 @@ pub fn light_up(windows: Vec<Weak<TopicWindow>>, t: Timing, on_done: impl FnOnce
         w.set_dimming(false);
     }
     let waiting = Rc::new(Cell::new(alive.len()));
-    let start: Rc<RefCell<Option<Box<dyn FnOnce()>>>> = Rc::new(RefCell::new(Some(Box::new(
-        move || step(windows, 0, t, Box::new(on_done)),
-    ))));
+    let start: Box<dyn FnOnce()> = Box::new(move || step(windows, 0, t, Box::new(on_done)));
     if alive.is_empty() {
-        return start.borrow_mut().take().unwrap()();
+        return start();
     }
+    let start = Rc::new(RefCell::new(Some(start)));
     for w in &alive {
         let (waiting, start) = (waiting.clone(), start.clone());
         crate::glow::prepare(w, crate::glow::ALL, move || {

@@ -494,7 +494,7 @@ impl App {
             self.windows[&topic].set_particles(ModelRc::new(VecModel::from(Vec::<Particle>::new())));
             return;
         }
-        let n = if cleared { 18 } else { 8 } + self.combo as usize + if lively { 3 } else { 0 };
+        let n = (if cleared { 18 } else { 8 }) + self.combo as usize + (if lively { 3 } else { 0 });
         let mut ps = Vec::with_capacity(n);
         for i in 0..n {
             let (a, b, c, d) = (self.rand(), self.rand(), self.rand(), self.rand());
@@ -757,7 +757,8 @@ fn wire_topic(app: &Shared, id: u64, w: &TopicWindow) {
 
     let a = app.clone();
     w.on_tick(move || {
-        let s = &a.borrow().data.settings;
+        let app = a.borrow();
+        let s = &app.data.settings;
         if s.sound {
             sound::play(sound::Sound::Tick, 1.0, s.volume as f32 / 100.0);
         }
