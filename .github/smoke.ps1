@@ -292,11 +292,11 @@ Write-Host ("rects while locked: " + (Rects))
 Click ($sL + 24) ($sT + 176); Pause 300
 # the first card sits at 520,158 after the drags above; zooms show the halo at 5x
 # the settings window covers the first card, so the lit light theme is judged on the second card
-$work = CardRects | Sort-Object L | Select-Object -First 1
-$home = CardRects | Where-Object { $_.L -gt $work.L } | Sort-Object T | Select-Object -First 1
-Write-Host ("work card " + ($work | ConvertTo-Json -Compress) + " home card " + ($home | ConvertTo-Json -Compress))
+$first = CardRects | Sort-Object L | Select-Object -First 1
+$second = CardRects | Where-Object { $_.L -gt $first.L } | Sort-Object T | Select-Object -First 1
+Write-Host ("work card " + ($first | ConvertTo-Json -Compress) + " home card " + ($second | ConvertTo-Json -Compress))
 Click ($sL + 365) ($sT + 211); Pause 300; Shot "ui-24d-preview-trace"; Pause 600; Shot "ui-24d-preview-mid"; Pause 800; Shot "ui-24d-preview-home"; Pause 2300
-Zoom "ui-24d-preview-home" ($home.L + 10) ($home.T + 10) 140 80; Zoom "ui-24d-preview-home" ($home.R - 150) ($home.T + 10) 140 80 "-corner"
+Zoom "ui-24d-preview-home" ($second.L + 10) ($second.T + 10) 140 80; Zoom "ui-24d-preview-home" ($second.R - 150) ($second.T + 10) 140 80 "-corner"
 # the preview leaves the cards in front, so the first click only brings the settings window back
 Click ($sL + $tabs[1]) $tabY; Pause 300; Click ($sL + $tabs[1]) $tabY; Pause 300
 Click ($sL + 310) ($sT + 142); Pause 500; Shot "ui-24e-theme-dropdown"
@@ -305,7 +305,7 @@ Keys "%{F4}"; Pause 400
 Start-Process -FilePath $exe -ArgumentList "--week"; Pause 1500; Shot "ui-25-done-this-week"
 Keys "%{F4}"; Pause 400
 Start-Process -FilePath $exe -ArgumentList "--replay"; Pause 300; Shot "ui-26-replay-trace"; Pause 600; Shot "ui-26-replay-mid"; Pause 2500; Shot "ui-27-replay-end"
-Zoom "ui-26-replay-trace" ($work.L + 10) ($work.T + 10) 140 80; Zoom "ui-26-replay-mid" ($work.L + 10) ($work.T + 10) 140 80; Zoom "ui-26-replay-mid" ($work.R - 150) ($work.T + 10) 140 80 "-corner"; Zoom "ui-27-replay-end" ($work.L + 10) ($work.T + 10) 140 80
+Zoom "ui-26-replay-trace" ($first.L + 10) ($first.T + 10) 140 80; Zoom "ui-26-replay-mid" ($first.L + 10) ($first.T + 10) 140 80; Zoom "ui-26-replay-mid" ($first.R - 150) ($first.T + 10) 140 80 "-corner"; Zoom "ui-27-replay-end" ($first.L + 10) ($first.T + 10) 140 80
 
 Write-Host "---- data file ----"
 Get-Content $json | Write-Host
