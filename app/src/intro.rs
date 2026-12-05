@@ -4,6 +4,8 @@
 
 use crate::TopicWindow;
 use slint::{ComponentHandle, Timer, TimerMode, Weak};
+use std::cell::{Cell, RefCell};
+use std::rc::Rc;
 use std::time::Duration;
 
 #[derive(Clone, Copy)]
@@ -42,16 +44,35 @@ pub fn boot(windows: Vec<Weak<TopicWindow>>, t: Timing, on_done: impl FnOnce() +
 }
 
 /// Border trace then title glow, one window at a time, then a shared dim.
+/// The halos are blurred on worker threads first; the trace starts when
+/// every card has them.
 pub fn light_up(windows: Vec<Weak<TopicWindow>>, t: Timing, on_done: impl FnOnce() + 'static) {
-    for w in windows.iter().filter_map(|w| w.upgrade()) {
+    let alive: Vec<TopicWindow> = windows.iter().filter_map(|w| w.upgrade()).collect();
+    for w in &alive {
         w.set_dimming(true);
         w.set_trace(0.0);
         w.set_glow(0.0);
         w.set_title_glow(0.0);
         w.set_dimming(false);
-        crate::glow::prepare(&w);
     }
-    step(windows, 0, t, Box::new(on_done));
+    let waiting = Rc::new(Cell::new(alive.len()));
+    let start: Rc<RefCell<Option<Box<dyn FnOnce()>>>> = Rc::new(RefCell::new(Some(Box::new(
+        move || step(windows, 0, t, Box::new(on_done)),
+    ))));
+    if alive.is_empty() {
+        return start.borrow_mut().take().unwrap()();
+    }
+    for w in &alive {
+        let (waiting, start) = (waiting.clone(), start.clone());
+        crate::glow::prepare(w, crate::glow::ALL, move || {
+            waiting.set(waiting.get() - 1);
+            if waiting.get() == 0 {
+                if let Some(go) = start.borrow_mut().take() {
+                    go();
+                }
+            }
+        });
+    }
 }
 
 fn step(windows: Vec<Weak<TopicWindow>>, i: usize, t: Timing, on_done: Box<dyn FnOnce()>) {

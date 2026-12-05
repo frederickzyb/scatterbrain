@@ -50,6 +50,9 @@ export component SettingsWindow inherits Window {
     in-out property <bool> lock: false;
     in-out property <float> speed: 1.0;
     in-out property <bool> reduce: false;
+    in-out property <int> celebration-index: 1;
+    in-out property <bool> sound: true;
+    in-out property <float> volume: 40;
     in-out property <bool> autostart: true;
     in-out property <string> hotkey: "Ctrl+Alt+Space";
     in-out property <string> hotkey-status: "";
@@ -75,6 +78,9 @@ export component SettingsWindow inherits Window {
     callback set-speed(float);
     callback preview-intro();
     callback set-reduce(bool);
+    callback set-celebration(int);
+    callback set-sound(bool);
+    callback set-volume(float);
     callback set-autostart(bool);
     callback set-hotkey(string);
     callback export-data();
@@ -269,6 +275,31 @@ export component SettingsWindow inherits Window {
                         }
                     }
                     CheckBox { text: "Reduce motion"; checked <=> root.reduce; toggled => { root.set-reduce(self.checked); } }
+                    Row {
+                        label: "Finishing a step";
+                        ComboBox {
+                            model: ["Minimal", "Normal", "Lively"];
+                            current-index <=> root.celebration-index;
+                            width: Theme.px(170);
+                            selected => { root.set-celebration(self.current-index); }
+                        }
+                    }
+                    Row {
+                        label: "Sound";
+                        HorizontalLayout {
+                            spacing: Theme.px(8);
+                            CheckBox { text: "On"; checked <=> root.sound; toggled => { root.set-sound(self.checked); } }
+                            Slider {
+                                width: Theme.px(110);
+                                minimum: 0;
+                                maximum: 100;
+                                step: 5;
+                                enabled: root.sound;
+                                value <=> root.volume;
+                                changed(v) => { root.set-volume(v); }
+                            }
+                        }
+                    }
                     CheckBox { text: "Start with Windows"; checked <=> root.autostart; toggled => { root.set-autostart(self.checked); } }
                     Row {
                         label: "Bring to front hotkey";
