@@ -339,6 +339,13 @@ impl Win32Window {
         true
     }
 
+    /// The next frame redraws everything, after the renderer drew something else.
+    pub fn repaint_all(&self) {
+        self.renderer
+            .set_repaint_buffer_type(RepaintBufferType::NewBuffer);
+        self.dirty.set(true);
+    }
+
     pub fn render_if_dirty(&self) {
         if !self.dirty.replace(false) || !self.visible.get() {
             return;

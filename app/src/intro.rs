@@ -49,6 +49,7 @@ pub fn light_up(windows: Vec<Weak<TopicWindow>>, t: Timing, on_done: impl FnOnce
         w.set_glow(0.0);
         w.set_title_glow(0.0);
         w.set_dimming(false);
+        crate::glow::prepare(&w);
     }
     step(windows, 0, t, Box::new(on_done));
 }
@@ -82,6 +83,7 @@ fn finale(windows: Vec<Weak<TopicWindow>>, t: Timing, on_done: Box<dyn FnOnce()>
             for w in windows.iter().filter_map(|w| w.upgrade()) {
                 w.set_dimming(false);
                 w.set_trace(0.0);
+                crate::glow::release(&w);
             }
             on_done();
         });

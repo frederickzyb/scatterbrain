@@ -299,6 +299,12 @@ export component TopicWindow inherits Window {
     in-out property <float> glow: 0;
     in-out property <float> title-glow: 0;
     in-out property <bool> dimming: false;
+    // pre-blurred halos set from Rust for the intro; glow-source switches the
+    // window to drawing only the title (1) or the outline (2) for that render
+    in-out property <int> glow-source: 0;
+    in-out property <image> title-halo;
+    in-out property <image> border-halo;
+    in-out property <image> head-halo;
 
     callback drag-start();
     callback add(string, string);
@@ -362,6 +368,7 @@ export component TopicWindow inherits Window {
         width: root.width - 2 * margin;
         height: max(max(content.preferred-height + 2 * pad - Theme.px(4), Theme.px(168)), note-open ? note-panel.y + note-panel.height + pad : 0);
         opacity: shown ? 1 : 0;
+        visible: glow-source == 0;
         animate y { duration: Theme.mv(220ms); easing: ease-out; }
         animate opacity { duration: Theme.ms(220ms); easing: ease-out; }
         animate height { duration: Theme.mv(180ms); easing: ease-out; }
@@ -372,6 +379,26 @@ export component TopicWindow inherits Window {
         drop-shadow-color: Theme.shadow;
         drop-shadow-blur: Theme.px(10);
         drop-shadow-offset-y: Theme.px(3);
+
+        // soft halos behind everything else in the card, window sized
+        if glow > 0: Image {
+            x: -card.x;
+            y: -card.y;
+            width: root.width;
+            height: root.height;
+            source: root.border-halo;
+            image-fit: fill;
+            opacity: glow * trace;
+        }
+        if title-glow > 0: Image {
+            x: -card.x;
+            y: -card.y;
+            width: root.width;
+            height: root.height;
+            source: root.title-halo;
+            image-fit: fill;
+            opacity: title-glow;
+        }
 
         content := VerticalLayout {
             x: pad;
@@ -403,9 +430,6 @@ export component TopicWindow inherits Window {
                         vertical-alignment: center;
                         overflow: elide;
                         horizontal-stretch: 1;
-                        stroke: root.accent.with-alpha(0.35 * title-glow);
-                        stroke-width: Theme.px(3) * title-glow;
-                        stroke-style: outside;
                     }
                     VerticalLayout {
                         alignment: center;
@@ -705,7 +729,7 @@ export component TopicWindow inherits Window {
     animate glow { duration: dimming ? Theme.ms(600ms) : Theme.ms(120ms); easing: dimming ? ease-out : ease-in-out; }
     animate title-glow { duration: dimming ? Theme.ms(600ms) : Theme.ms(200ms); easing: dimming ? ease-out : ease-in-out; }
 
-    // border trace overlay: three strokes for the glow, plus the bright head
+    // border trace overlay: the sharp lit outline plus the bright head
     property <length> perimeter: 2 * (card.width + card.height) - 8 * radius + 2 * 3.14159 * radius;
     property <string> outline: "M " + (radius / 1px) + " 0 H " + ((card.width - radius) / 1px)
         + " A " + (radius / 1px) + " " + (radius / 1px) + " 0 0 1 " + (card.width / 1px) + " " + (radius / 1px)
@@ -716,24 +740,57 @@ export component TopicWindow inherits Window {
         + " V " + (radius / 1px)
         + " A " + (radius / 1px) + " " + (radius / 1px) + " 0 0 1 " + (radius / 1px) + " 0 Z";
 
+    // where the head is along the outline: four straight runs and four quarter arcs
+    property <length> run-w: card.width - 2 * radius;
+    property <length> run-h: card.height - 2 * radius;
+    property <length> arc: 3.14159 * radius / 2;
+    property <length> along: perimeter * trace;
+    property <angle> a1: 90deg * ((along - run-w) / arc);
+    property <angle> a3: 90deg * ((along - run-w - run-h - arc) / arc);
+    property <angle> a5: 90deg * ((along - 2 * run-w - run-h - 2 * arc) / arc);
+    property <angle> a7: 90deg * ((along - 2 * run-w - 2 * run-h - 3 * arc) / arc);
+    property <length> head-x:
+        along < run-w ? radius + along
+        : along < run-w + arc ? card.width - radius + radius * Math.sin(a1)
+        : along < run-w + arc + run-h ? card.width
+        : along < run-w + 2 * arc + run-h ? card.width - radius + radius * Math.cos(a3)
+        : along < 2 * run-w + 2 * arc + run-h ? card.width - radius - (along - run-w - 2 * arc - run-h)
+        : along < 2 * run-w + 3 * arc + run-h ? radius - radius * Math.sin(a5)
+        : along < 2 * run-w + 3 * arc + 2 * run-h ? 0
+        : radius - radius * Math.cos(a7);
+    property <length> head-y:
+        along < run-w ? 0
+        : along < run-w + arc ? radius - radius * Math.cos(a1)
+        : along < run-w + arc + run-h ? radius + (along - run-w - arc)
+        : along < run-w + 2 * arc + run-h ? card.height - radius + radius * Math.sin(a3)
+        : along < 2 * run-w + 2 * arc + run-h ? card.height
+        : along < 2 * run-w + 3 * arc + run-h ? card.height - radius + radius * Math.cos(a5)
+        : along < 2 * run-w + 3 * arc + 2 * run-h ? card.height - radius - (along - 2 * run-w - 3 * arc - run-h)
+        : radius - radius * Math.sin(a7);
+
     if glow > 0: Rectangle {
         x: card.x;
         y: card.y;
         width: card.width;
         height: card.height;
         opacity: glow;
-        for layer in [
-            { w: 7.0, a: 0.18 },
-            { w: 3.5, a: 0.45 },
-            { w: 1.5, a: 1.0 },
-        ]: Path {
+        visible: root.glow-source == 0;
+        if trace > 0 && trace < 1: Image {
+            x: head-x - self.width / 2;
+            y: head-y - self.height / 2;
+            width: Theme.px(32);
+            height: Theme.px(32);
+            source: root.head-halo;
+            image-fit: fill;
+        }
+        Path {
             width: parent.width;
             height: parent.height;
             viewbox-width: card.width / 1px;
             viewbox-height: card.height / 1px;
             commands: root.outline;
-            stroke: root.accent.with-alpha(layer.a);
-            stroke-width: Theme.px(layer.w);
+            stroke: root.accent;
+            stroke-width: Theme.px(1.5);
             stroke-line-cap: round;
             stroke-dash-array: [2000px, 2000px];
             stroke-dash-offset: 2000px - perimeter * trace;
@@ -751,4 +808,30 @@ export component TopicWindow inherits Window {
             stroke-dash-offset: 18px - perimeter * trace;
         }
     }
+
+    // what the intro snapshots: the title or the outline alone, in the accent colour
+    if glow-source == 1: Text {
+        x: title-text.absolute-position.x;
+        y: title-text.absolute-position.y;
+        width: title-text.width;
+        height: title-text.height;
+        text: root.topic-title;
+        color: root.accent;
+        font-size: Theme.px(13);
+        font-weight: 600;
+        vertical-alignment: center;
+        overflow: elide;
+    }
+    if glow-source == 2: Path {
+        x: card.x;
+        y: card.y;
+        width: card.width;
+        height: card.height;
+        viewbox-width: card.width / 1px;
+        viewbox-height: card.height / 1px;
+        commands: root.outline;
+        stroke: root.accent;
+        stroke-width: Theme.px(2);
+    }
+
 }

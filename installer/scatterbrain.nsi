@@ -7,7 +7,7 @@ ManifestDPIAware true
 !define NAME "Scatterbrain"
 ; CI passes /DVERSION= from app/Cargo.toml so the installer name matches the build
 !ifndef VERSION
-  !define VERSION "1.0.0"
+  !define VERSION "1.0.1"
 !endif
 !define EXE "scatterbrain.exe"
 !define UNINST_KEY "Software\Microsoft\Windows\CurrentVersion\Uninstall\${NAME}"

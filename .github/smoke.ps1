@@ -16,6 +16,7 @@ Add-Type @"
 using System; using System.Text; using System.Runtime.InteropServices; using System.Collections.Generic;
 public class Win {
   [DllImport("user32.dll")] public static extern bool SetCursorPos(int x, int y);
+  [DllImport("user32.dll")] public static extern bool SystemParametersInfo(uint a, uint p, IntPtr v, uint f);
   [DllImport("user32.dll")] public static extern void mouse_event(uint f, int dx, int dy, uint d, IntPtr e);
   [DllImport("user32.dll")] static extern bool EnumWindows(EnumProc cb, IntPtr l);
   [DllImport("user32.dll")] static extern int GetClassName(IntPtr h, StringBuilder s, int n);
@@ -57,6 +58,17 @@ function Save-Screen([string]$Path) {
 }
 function Save-Windows([string]$Path) { [Win]::List() | Set-Content $Path; Get-Content $Path | Write-Host }
 function Shot([string]$Name) { Save-Screen "smoke/$Name.png" }
+# a 5x nearest-neighbour enlargement of part of a shot, for judging soft edges
+function Zoom([string]$Name, $x, $y, $w, $h, [string]$Suffix = "") {
+  $full = [System.Drawing.Bitmap]::FromFile((Resolve-Path "smoke/$Name.png"))
+  $big = New-Object System.Drawing.Bitmap ($w * 5), ($h * 5)
+  $g = [System.Drawing.Graphics]::FromImage($big)
+  $g.InterpolationMode = [System.Drawing.Drawing2D.InterpolationMode]::NearestNeighbor
+  $g.PixelOffsetMode = [System.Drawing.Drawing2D.PixelOffsetMode]::Half
+  $g.DrawImage($full, [System.Drawing.Rectangle]::new(0, 0, $w * 5, $h * 5), [System.Drawing.Rectangle]::new($x, $y, $w, $h), [System.Drawing.GraphicsUnit]::Pixel)
+  $big.Save((Join-Path (Get-Location) "smoke/$Name$Suffix-zoom.png"), [System.Drawing.Imaging.ImageFormat]::Png)
+  $g.Dispose(); $big.Dispose(); $full.Dispose()
+}
 function MoveTo($x, $y) { [Win]::SetCursorPos($x, $y) | Out-Null }
 function Down() { [Win]::mouse_event(2, 0, 0, 0, [IntPtr]::Zero) }
 function Up() { [Win]::mouse_event(4, 0, 0, 0, [IntPtr]::Zero) }
@@ -79,6 +91,8 @@ Start-Sleep -Seconds 1
 
 New-Item -ItemType File -Force (Join-Path $dir "trace.on") | Out-Null
 Write-Host "---- Run key before first start ----"; reg query HKCU\Software\Microsoft\Windows\CurrentVersion\Run | Write-Host
+# the runner has client area animations off, which would turn the intro into plain fades
+[Win]::SystemParametersInfo(0x1043, 0, [IntPtr]1, 0) | Out-Null
 Start-Process -FilePath $exe
 for ($i = 0; $i -lt 16; $i++) { Start-Sleep -Milliseconds 250; Shot ("intro-{0:D2}" -f $i) }
 Start-Sleep -Seconds 4
@@ -222,7 +236,10 @@ Click ($sL + 24) ($sT + 176); Pause 300; Shot "ui-24b-lock-checked"
 Drag $hx ($hy - 150) $hx ($hy - 300) 20 12; Pause 400; Shot "ui-24c-locked-card-did-not-move"
 Write-Host ("rects while locked: " + (Rects))
 Click ($sL + 24) ($sT + 176); Pause 300
-Click ($sL + 365) ($sT + 131); Pause 900; Shot "ui-24d-preview-mid"; Pause 3500
+# the first card sits at 520,158 after the drags above; zooms show the halo at 5x
+# the settings window covers the first card, so the lit light theme is judged on the second card at 768,232
+Click ($sL + 365) ($sT + 211); Pause 300; Shot "ui-24d-preview-trace"; Pause 600; Shot "ui-24d-preview-mid"; Pause 800; Shot "ui-24d-preview-home"; Pause 2300
+Zoom "ui-24d-preview-home" 762 226 140 80; Zoom "ui-24d-preview-home" 890 226 140 80 "-corner"
 # the preview leaves the cards in front, so the first click only brings the settings window back
 Click ($sL + $tabs[1]) $tabY; Pause 300; Click ($sL + $tabs[1]) $tabY; Pause 300
 Click ($sL + 310) ($sT + 142); Pause 500; Shot "ui-24e-theme-dropdown"
@@ -230,7 +247,8 @@ Keys "{DOWN}{DOWN}{ENTER}"; Pause 600; Shot "ui-24f-dark-live"
 Keys "%{F4}"; Pause 400
 Start-Process -FilePath $exe -ArgumentList "--week"; Pause 1500; Shot "ui-25-done-this-week"
 Keys "%{F4}"; Pause 400
-Start-Process -FilePath $exe -ArgumentList "--replay"; Pause 900; Shot "ui-26-replay-mid"; Pause 2500; Shot "ui-27-replay-end"
+Start-Process -FilePath $exe -ArgumentList "--replay"; Pause 300; Shot "ui-26-replay-trace"; Pause 600; Shot "ui-26-replay-mid"; Pause 2500; Shot "ui-27-replay-end"
+Zoom "ui-26-replay-trace" 514 152 140 80; Zoom "ui-26-replay-mid" 514 152 140 80; Zoom "ui-26-replay-mid" 640 152 140 80 "-corner"; Zoom "ui-27-replay-end" 514 152 140 80
 
 Write-Host "---- data file ----"
 Get-Content $json | Write-Host

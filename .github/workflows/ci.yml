@@ -49,14 +49,17 @@ jobs:
           name: installer
           path: dist/*.exe
           if-no-files-found: error
+      - if: startsWith(github.ref, 'refs/tags/')
+        # checkout leaves a lightweight tag, so fetch the annotated one for its message
+        run: |
+          git fetch --force origin "refs/tags/${env:GITHUB_REF_NAME}:refs/tags/${env:GITHUB_REF_NAME}"
+          if (-not $?) { throw "tag fetch failed" }
+          git tag -l --format='%(contents)' $env:GITHUB_REF_NAME | Set-Content -Encoding utf8 dist/notes.md
       - uses: softprops/action-gh-release@v2
         if: startsWith(github.ref, 'refs/tags/')
         with:
           files: dist/*.exe
-          body: |
-            Scatterbrain puts small cards on your Windows desktop, one per thing you have going, each with the next three steps and the last thing you finished.
-
-            Download the setup file below and run it. Windows shows a SmartScreen warning because the app is not signed yet. Click More info, then Run anyway. Running the setup over an older install keeps your cards and notes.
+          body_path: dist/notes.md
 
   smoke:
     needs: build
