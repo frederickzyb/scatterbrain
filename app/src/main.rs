@@ -501,7 +501,7 @@ impl App {
             let (a, b, c, d) = (self.rand(), self.rand(), self.rand(), self.rand());
             ps.push(Particle {
                 a: -150.0 + a * 120.0,
-                v: 10.0 + b * 16.0,
+                v: 18.0 + b * 26.0,
                 s: 2.0 + c * 3.0,
                 g: 4.0 + d * 8.0,
                 light: i < 2,
