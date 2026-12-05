@@ -1,0 +1,754 @@
+import { Theme } from "theme.slint";
+
+export struct ItemData {
+    id: int,
+    text: string,
+    detail: string,
+}
+
+// One next step. Hover expands the detail, double click edits, a sideways
+// drag completes, a vertical drag reorders, and the keyboard does all of it.
+component ItemRow inherits Rectangle {
+    in property <ItemData> item;
+    in property <int> index;
+    in property <int> count;
+    in property <color> accent;
+    in property <bool> focused-by-parent;
+    out property <bool> editing: false;
+    callback complete(int, length);
+    callback edit(int, string, string);
+    callback reorder(int, int);
+    callback focus-move(int);
+    callback focus-me();
+
+    property <length> base-h: Theme.px(24);
+    property <bool> has-detail: item.detail != "";
+    property <bool> hovering: ta.has-hover || fs.has-focus;
+    property <bool> expanded: has-detail && hover-fired && hovering && !editing;
+    property <bool> hover-fired: false;
+    property <length> detail-h: has-detail ? detail-text.preferred-height + Theme.px(4) : 0;
+    property <length> offset-x: 0;
+    property <length> offset-y: 0;
+    property <int> axis: 0; // 0 undecided, 1 horizontal, 2 vertical
+    property <bool> leaving: false;
+    property <float> row-opacity: 1;
+
+    height: editing ? edit-box.preferred-height : base-h + (expanded ? detail-h : 0);
+    animate height { duration: Theme.mv(180ms); easing: ease-out; }
+
+    hover-timer := Timer {
+        interval: Theme.mv(300ms) + 1ms;
+        running: hovering && !ta.pressed && !editing && !hover-fired;
+        triggered => { self.running = false; hover-fired = true; }
+    }
+    changed hovering => { if (!hovering) { hover-fired = false; } }
+
+    leave-timer := Timer {
+        interval: Theme.mv(200ms) + 20ms;
+        running: leaving;
+        triggered => {
+            self.running = false;
+            root.complete(root.item.id, root.y + root.height / 2);
+        }
+    }
+
+    fs := FocusScope {
+        enabled: !editing;
+        key-pressed(e) => {
+            if (e.text == Key.Return) { start-edit(); return accept; }
+            if (e.text == Key.Delete) { finish(); return accept; }
+            if (e.text == Key.UpArrow) { root.focus-move(-1); return accept; }
+            if (e.text == Key.DownArrow) { root.focus-move(1); return accept; }
+            return reject;
+        }
+    }
+    changed focused-by-parent => { if (focused-by-parent) { fs.focus(); } }
+
+    body := Rectangle {
+        x: offset-x;
+        y: offset-y;
+        width: parent.width;
+        height: parent.height;
+        opacity: row-opacity;
+        border-radius: Theme.px(4);
+        background: (fs.has-focus || ta.has-hover) && !editing ? Theme.hover : transparent;
+        animate x { duration: axis == 0 ? Theme.mv(220ms) : 0ms; easing: ease-out; }
+        animate opacity { duration: Theme.ms(200ms); }
+
+        VerticalLayout {
+            visible: !editing;
+            padding-left: Theme.px(4);
+            padding-right: Theme.px(4);
+            alignment: start;
+            Rectangle {
+                height: base-h;
+                HorizontalLayout {
+                    spacing: Theme.px(4);
+                    Text {
+                        text: root.item.text;
+                        color: Theme.text;
+                        font-size: Theme.px(12);
+                        vertical-alignment: center;
+                        overflow: elide;
+                        horizontal-stretch: 1;
+                    }
+                    if has-detail: Text {
+                        text: "\u{2026}";
+                        color: Theme.text-3;
+                        font-size: Theme.px(11);
+                        vertical-alignment: center;
+                        width: Theme.px(10);
+                    }
+                }
+            }
+            Rectangle {
+                clip: true;
+                height: expanded ? detail-h : 0;
+                opacity: expanded ? 1 : 0;
+                animate height { duration: Theme.mv(180ms); easing: ease-out; }
+                animate opacity { duration: Theme.ms(180ms); }
+                detail-text := Text {
+                    x: 0;
+                    y: 0;
+                    width: parent.width;
+                    text: root.item.detail;
+                    wrap: word-wrap;
+                    color: Theme.text-2;
+                    font-size: Theme.px(11);
+                }
+            }
+        }
+
+        edit-box := VerticalLayout {
+            visible: editing;
+            padding-top: Theme.px(2);
+            padding-bottom: Theme.px(2);
+            spacing: Theme.px(2);
+            Rectangle {
+                height: Theme.px(22);
+                border-radius: Theme.px(3);
+                background: Theme.surface-2;
+                border-width: 1px;
+                border-color: edit-text.has-focus ? root.accent : Theme.border;
+                edit-text := TextInput {
+                    x: Theme.px(5);
+                    width: parent.width - Theme.px(10);
+                    height: parent.height;
+                    vertical-alignment: center;
+                    color: Theme.text;
+                    font-size: Theme.px(12);
+                    single-line: true;
+                    key-pressed(e) => {
+                        if (e.text == Key.Escape) { cancel-edit(); return accept; }
+                        if (e.text == Key.Return) { save-edit(); return accept; }
+                        return reject;
+                    }
+                }
+            }
+            Rectangle {
+                height: Theme.px(22);
+                border-radius: Theme.px(3);
+                background: Theme.surface-2;
+                border-width: 1px;
+                border-color: edit-detail.has-focus ? root.accent : Theme.border;
+                edit-detail := TextInput {
+                    x: Theme.px(5);
+                    width: parent.width - Theme.px(10);
+                    height: parent.height;
+                    vertical-alignment: center;
+                    color: Theme.text-2;
+                    font-size: Theme.px(11);
+                    single-line: true;
+                    key-pressed(e) => {
+                        if (e.text == Key.Escape) { cancel-edit(); return accept; }
+                        if (e.text == Key.Return) { save-edit(); return accept; }
+                        return reject;
+                    }
+                }
+                if edit-detail.text == "": Text {
+                    x: Theme.px(5);
+                    height: parent.height;
+                    text: "Detail (optional)";
+                    color: Theme.text-3;
+                    font-size: Theme.px(11);
+                    vertical-alignment: center;
+                }
+            }
+        }
+    }
+
+    ta := TouchArea {
+        enabled: !editing;
+        mouse-cursor: self.pressed ? grabbing : default;
+        double-clicked => { start-edit(); }
+        clicked => { root.focus-me(); fs.focus(); }
+        moved => {
+            if (!leaving) {
+                if (axis == 0 && (absl(self.mouse-x - self.pressed-x) > Theme.px(6) || absl(self.mouse-y - self.pressed-y) > Theme.px(6))) {
+                    axis = absl(self.mouse-x - self.pressed-x) > absl(self.mouse-y - self.pressed-y) ? 1 : 2;
+                }
+                if (axis == 1) { offset-x = (self.mouse-x - self.pressed-x) * 0.8; }
+                if (axis == 2) { offset-y = self.mouse-y - self.pressed-y; }
+            }
+        }
+        pointer-event(e) => {
+            if (e.kind == PointerEventKind.up && !leaving) {
+                if (axis == 1 && absl(offset-x) > root.width * 0.4) {
+                    finish();
+                } else if (axis == 2) {
+                    root.reorder(root.index, clamp(root.index + round(offset-y / (base-h + Theme.px(2))), 0, root.count - 1));
+                    offset-y = 0;
+                    axis = 0;
+                } else {
+                    axis = 0;
+                    offset-x = 0;
+                    offset-y = 0;
+                }
+            }
+            if (e.kind == PointerEventKind.cancel) {
+                axis = 0;
+                offset-x = 0;
+                offset-y = 0;
+            }
+        }
+    }
+
+    pure function absl(v: length) -> length {
+        return v < 0 ? -v : v;
+    }
+
+    function finish() {
+        if (leaving) { return; }
+        leaving = true;
+        axis = 0;
+        offset-x = offset-x < 0 ? -root.width : root.width;
+        row-opacity = 0;
+    }
+
+    function start-edit() {
+        if (editing) { return; }
+        edit-text.text = root.item.text;
+        edit-detail.text = root.item.detail;
+        editing = true;
+        edit-text.focus();
+        edit-text.set-selection-offsets(0, edit-text.text.character-count);
+    }
+
+    function cancel-edit() {
+        editing = false;
+        fs.focus();
+    }
+
+    function save-edit() {
+        if (edit-text.text != "") {
+            root.edit(root.item.id, edit-text.text, edit-detail.text);
+        }
+        editing = false;
+        fs.focus();
+    }
+}
+
+// A tiny pen glyph, drawn with a path so it stays crisp at any scale.
+component PenIcon inherits Rectangle {
+    in property <color> colour;
+    in property <bool> marked;
+    in property <color> accent;
+    width: Theme.px(14);
+    height: Theme.px(14);
+    Path {
+        width: parent.width;
+        height: parent.height;
+        viewbox-width: 14;
+        viewbox-height: 14;
+        commands: "M 2 12 L 2.6 9.4 L 9.6 2.4 A 1.2 1.2 0 0 1 11.3 2.4 L 11.6 2.7 A 1.2 1.2 0 0 1 11.6 4.4 L 4.6 11.4 Z M 8.8 3.2 L 10.8 5.2";
+        stroke: colour;
+        stroke-width: 1.2px * Theme.scale;
+        stroke-line-cap: round;
+        stroke-line-join: round;
+    }
+    if marked: Path {
+        x: parent.width - Theme.px(5);
+        y: 0;
+        width: Theme.px(5);
+        height: Theme.px(5);
+        viewbox-width: 5;
+        viewbox-height: 5;
+        commands: "M 0 0 L 5 0 L 5 5 Z";
+        fill: accent;
+    }
+}
+
+export component TopicWindow inherits Window {
+    no-frame: true;
+    background: transparent;
+    default-font-family: Theme.font;
+    width: Theme.px(248);
+    height: Theme.px(440);
+
+    in property <string> topic-title;
+    in property <color> accent: #7c5cf0;
+    in property <[ItemData]> items: [];
+    in property <string> last-line;
+    in-out property <string> note;
+    in property <bool> undo-visible;
+    in property <bool> locked;
+    in-out property <bool> shown: false;
+
+    // intro
+    in-out property <float> trace: 0;
+    in-out property <float> glow: 0;
+    in-out property <float> title-glow: 0;
+    in-out property <bool> dimming: false;
+
+    callback drag-start();
+    callback add(string, string);
+    callback complete(int);
+    callback undo();
+    callback edit(int, string, string);
+    callback reorder(int, int);
+    callback note-changed(string);
+
+    out property <length> card-height: card.height;
+    property <length> margin: Theme.px(8);
+    property <length> pad: Theme.px(14);
+    property <length> radius: Theme.px(8);
+    property <int> focused-index: -1;
+    property <bool> note-open: false;
+    property <bool> note-editing: false;
+    property <length> burst-y: 0;
+    property <float> burst-t: 0;
+    property <bool> bursting: false;
+    property <bool> detail-open: false;
+
+    forward-focus: keys;
+
+    public function close-note() {
+        if (note-editing) {
+            note-editing = false;
+            if (note-edit.text != root.note) {
+                root.note = note-edit.text;
+                root.note-changed(note-edit.text);
+            }
+        }
+        note-open = false;
+    }
+
+    public function open-note-edit() {
+        note-edit.text = root.note;
+        note-open = true;
+        note-editing = true;
+        note-edit.focus();
+        note-edit.set-selection-offsets(note-edit.text.character-count, note-edit.text.character-count);
+    }
+
+    public function fire-burst(y: length) {
+        burst-y = y;
+        bursting = false;
+        burst-t = 0;
+        bursting = true;
+        burst-t = 1;
+    }
+
+    keys := FocusScope {
+        key-pressed(e) => {
+            if (e.text == "z" && e.modifiers.control) { root.undo(); return accept; }
+            return reject;
+        }
+    }
+
+    card := Rectangle {
+        x: margin;
+        y: margin + (shown ? 0 : Theme.px(6));
+        width: root.width - 2 * margin;
+        height: max(max(content.preferred-height + 2 * pad - Theme.px(4), Theme.px(168)), note-open ? note-panel.y + note-panel.height + pad : 0);
+        opacity: shown ? 1 : 0;
+        animate y { duration: Theme.mv(220ms); easing: ease-out; }
+        animate opacity { duration: Theme.ms(220ms); easing: ease-out; }
+        animate height { duration: Theme.mv(180ms); easing: ease-out; }
+        border-radius: radius;
+        background: Theme.surface.with-alpha(Theme.opacity);
+        border-width: 1px;
+        border-color: Theme.border;
+        drop-shadow-color: Theme.shadow;
+        drop-shadow-blur: Theme.px(10);
+        drop-shadow-offset-y: Theme.px(3);
+
+        content := VerticalLayout {
+            x: pad;
+            y: pad - Theme.px(2);
+            width: card.width - 2 * pad;
+            height: self.preferred-height;
+            alignment: start;
+            spacing: 0;
+
+            header := Rectangle {
+                height: Theme.px(30);
+                HorizontalLayout {
+                    spacing: Theme.px(8);
+                    padding-bottom: Theme.px(7);
+                    VerticalLayout {
+                        alignment: center;
+                        Rectangle {
+                            width: Theme.px(8);
+                            height: Theme.px(8);
+                            border-radius: self.width / 2;
+                            background: root.accent;
+                        }
+                    }
+                    title-text := Text {
+                        text: root.topic-title;
+                        color: Theme.text.mix(root.accent, 1 - title-glow);
+                        font-size: Theme.px(13);
+                        font-weight: 600;
+                        vertical-alignment: center;
+                        overflow: elide;
+                        horizontal-stretch: 1;
+                        stroke: root.accent.with-alpha(0.35 * title-glow);
+                        stroke-width: Theme.px(3) * title-glow;
+                        stroke-style: outside;
+                    }
+                    VerticalLayout {
+                        alignment: center;
+                        pen := PenIcon {
+                            colour: pen-ta.has-hover || note-open ? Theme.text-2 : Theme.text-3;
+                            marked: root.note != "";
+                            accent: root.accent;
+                            pen-ta := TouchArea {
+                                mouse-cursor: pointer;
+                                clicked => { root.open-note-edit(); }
+                            }
+                            Timer {
+                                interval: Theme.mv(250ms) + 1ms;
+                                running: pen-ta.has-hover && !note-open && root.note != "";
+                                triggered => { self.running = false; note-open = true; }
+                            }
+                        }
+                    }
+                }
+                Rectangle {
+                    y: parent.height - 1px;
+                    height: 1px;
+                    background: root.accent;
+                }
+                drag-ta := TouchArea {
+                    width: parent.width - pen.width - Theme.px(8);
+                    mouse-cursor: root.locked ? default : move;
+                    pointer-event(e) => {
+                        if (e.kind == PointerEventKind.down && e.button == PointerEventButton.left) {
+                            root.drag-start();
+                        }
+                    }
+                }
+            }
+
+            Rectangle { height: Theme.px(4); }
+
+            for item[i] in root.items: ItemRow {
+                item: item;
+                index: i;
+                count: root.items.length;
+                accent: root.accent;
+                focused-by-parent: root.focused-index == i;
+                complete(id, y) => { root.fire-burst(self.y + y + pad - Theme.px(2)); root.complete(id); root.focused-index = -1; keys.focus(); }
+                edit(id, t, d) => { root.edit(id, t, d); }
+                reorder(from, to) => { root.reorder(from, to); }
+                focus-move(d) => { root.focused-index = clamp(i + d, 0, root.items.length - 1); }
+                focus-me => { root.focused-index = i; }
+            }
+
+            if root.items.length == 0: Text {
+                height: Theme.px(24);
+                text: "Nothing queued";
+                color: Theme.text-3;
+                font-size: Theme.px(12);
+                vertical-alignment: center;
+            }
+
+            Rectangle { height: Theme.px(6); }
+
+            HorizontalLayout {
+                height: Theme.px(18);
+                spacing: Theme.px(6);
+                Text {
+                    text: root.last-line;
+                    color: Theme.text-3;
+                    font-size: Theme.px(11);
+                    overflow: elide;
+                    vertical-alignment: center;
+                    horizontal-stretch: 1;
+                }
+                if root.undo-visible: Rectangle {
+                    width: undo-text.preferred-width + Theme.px(10);
+                    border-radius: Theme.px(3);
+                    background: undo-ta.has-hover ? Theme.hover : transparent;
+                    undo-text := Text {
+                        text: "Undo";
+                        color: root.accent;
+                        font-size: Theme.px(11);
+                        vertical-alignment: center;
+                        horizontal-alignment: center;
+                    }
+                    undo-ta := TouchArea {
+                        mouse-cursor: pointer;
+                        clicked => { root.undo(); }
+                    }
+                }
+            }
+
+            Rectangle { height: Theme.px(6); }
+
+            Rectangle {
+                height: 1px;
+                background: Theme.rule;
+            }
+
+            entry := Rectangle {
+                height: root.items.length < 3 && detail-open ? Theme.px(50) : Theme.px(28);
+                animate height { duration: Theme.mv(150ms); easing: ease-out; }
+                if root.items.length < 3: VerticalLayout {
+                    alignment: start;
+                    Rectangle {
+                        height: Theme.px(28);
+                        input := TextInput {
+                            x: 0;
+                            width: parent.width - Theme.px(20);
+                            height: parent.height;
+                            vertical-alignment: center;
+                            font-size: Theme.px(12);
+                            color: Theme.text;
+                            single-line: true;
+                            key-pressed(e) => {
+                                if (e.text == Key.Return && e.modifiers.shift) {
+                                    detail-open = true;
+                                    detail-input.focus();
+                                    return accept;
+                                }
+                                if (e.text == Key.Return) {
+                                    submit();
+                                    return accept;
+                                }
+                                return reject;
+                            }
+                        }
+                        if input.text == "": Text {
+                            x: 0;
+                            text: "Next step";
+                            color: Theme.text-3;
+                            font-size: Theme.px(12);
+                            vertical-alignment: center;
+                            height: parent.height;
+                        }
+                        plus := Rectangle {
+                            x: parent.width - Theme.px(18);
+                            width: Theme.px(18);
+                            height: parent.height;
+                            Text {
+                                text: detail-open ? "\u{2212}" : "+";
+                                color: plus-ta.has-hover ? Theme.text : Theme.text-3;
+                                font-size: Theme.px(14);
+                                vertical-alignment: center;
+                                horizontal-alignment: center;
+                                width: parent.width;
+                                height: parent.height;
+                            }
+                            plus-ta := TouchArea {
+                                mouse-cursor: pointer;
+                                clicked => {
+                                    detail-open = !detail-open;
+                                    if (detail-open) { detail-input.focus(); } else { input.focus(); }
+                                }
+                            }
+                        }
+                    }
+                    Rectangle {
+                        height: detail-open ? Theme.px(22) : 0;
+                        clip: true;
+                        detail-input := TextInput {
+                            x: 0;
+                            width: parent.width;
+                            height: Theme.px(22);
+                            vertical-alignment: center;
+                            font-size: Theme.px(11);
+                            color: Theme.text-2;
+                            single-line: true;
+                            key-pressed(e) => {
+                                if (e.text == Key.Return) { submit(); return accept; }
+                                if (e.text == Key.Escape) { detail-open = false; input.focus(); return accept; }
+                                return reject;
+                            }
+                        }
+                        if detail-input.text == "" && detail-open: Text {
+                            x: 0;
+                            text: "Detail (optional)";
+                            color: Theme.text-3;
+                            font-size: Theme.px(11);
+                            vertical-alignment: center;
+                            height: Theme.px(22);
+                        }
+                    }
+                    function submit() {
+                        if (input.text != "") {
+                            root.add(input.text, detail-input.text);
+                            input.text = "";
+                            detail-input.text = "";
+                            detail-open = false;
+                            input.focus();
+                        }
+                    }
+                }
+                if root.items.length >= 3: Text {
+                    x: 0;
+                    text: "Finish one first";
+                    color: Theme.text-3;
+                    font-size: Theme.px(12);
+                    vertical-alignment: center;
+                    height: parent.height;
+                }
+            }
+        }
+
+        // a click anywhere else on the card closes the note; the pen itself still opens the editor
+        if note-open: TouchArea {
+            clicked => {
+                if (self.absolute-position.x + self.mouse-x >= pen.absolute-position.x - Theme.px(6)
+                    && self.absolute-position.x + self.mouse-x <= pen.absolute-position.x + pen.width + Theme.px(6)
+                    && self.absolute-position.y + self.mouse-y >= pen.absolute-position.y - Theme.px(6)
+                    && self.absolute-position.y + self.mouse-y <= pen.absolute-position.y + pen.height + Theme.px(6)) {
+                    root.open-note-edit();
+                } else {
+                    root.close-note();
+                }
+            }
+        }
+
+        // the read-only preview goes away once the pointer has left the pen and the panel
+        Timer {
+            interval: 300ms;
+            running: note-open && !note-editing && !pen-ta.has-hover && !panel-ta.has-hover;
+            triggered => { note-open = false; }
+        }
+
+        note-panel := Rectangle {
+            x: pad - Theme.px(4);
+            y: pad - Theme.px(2) + header.height + Theme.px(2);
+            width: card.width - 2 * pad + Theme.px(8);
+            height: note-open ? (note-editing ? clamp(note-edit.preferred-height + Theme.px(12), Theme.px(80), Theme.px(150)) : clamp(note-view.preferred-height + Theme.px(12), Theme.px(28), Theme.px(150))) : 0;
+            opacity: note-open ? 1 : 0;
+            visible: note-open;
+            animate height { duration: Theme.mv(160ms); easing: ease-out; }
+            animate opacity { duration: Theme.ms(140ms); }
+            clip: true;
+            border-radius: Theme.px(6);
+            background: Theme.surface-2;
+            border-width: 1px;
+            border-color: root.accent.with-alpha(note-editing ? 1.0 : 0.35);
+            drop-shadow-color: Theme.shadow;
+            drop-shadow-blur: Theme.px(8);
+            drop-shadow-offset-y: Theme.px(2);
+
+            panel-ta := TouchArea {
+                enabled: !note-editing;
+                clicked => { root.open-note-edit(); }
+            }
+            note-view := Text {
+                x: Theme.px(6);
+                y: Theme.px(6);
+                width: parent.width - Theme.px(12);
+                visible: !note-editing;
+                text: root.note == "" ? "Ideas and loose thoughts" : root.note;
+                color: root.note == "" ? Theme.text-3 : Theme.text-2;
+                font-size: Theme.px(11);
+                wrap: word-wrap;
+            }
+            Flickable {
+                x: Theme.px(6);
+                y: Theme.px(6);
+                width: parent.width - Theme.px(12);
+                height: parent.height - Theme.px(12);
+                content-height: max(self.height, note-edit.preferred-height);
+                visible: note-editing;
+                note-edit := TextInput {
+                    width: parent.width;
+                    height: parent.content-height;
+                    single-line: false;
+                    wrap: word-wrap;
+                    color: Theme.text;
+                    font-size: Theme.px(11);
+                    key-pressed(e) => {
+                        if (e.text == Key.Escape || (e.text == Key.Return && e.modifiers.control)) {
+                            root.close-note();
+                            return accept;
+                        }
+                        return reject;
+                    }
+                }
+            }
+        }
+
+        // reward burst: eight short particles from where the item left
+        for i in 8: Rectangle {
+            property <angle> a: i * 45deg + 22deg;
+            property <length> d: burst-t * Theme.px(26);
+            x: card.width / 2 + Math.cos(a) * d - self.width / 2;
+            y: burst-y + Math.sin(a) * d * 0.7 - self.height / 2;
+            width: Theme.px(5) * (1 - burst-t * 0.7);
+            height: self.width;
+            border-radius: self.width / 2;
+            background: root.accent;
+            opacity: 1 - burst-t;
+            visible: burst-t > 0 && burst-t < 1;
+        }
+    }
+
+    animate burst-t { duration: bursting ? Theme.ms(360ms) : 0ms; easing: ease-out; }
+    animate trace { duration: dimming ? 0ms : Theme.mv(550ms); easing: ease-in-out; }
+    animate glow { duration: dimming ? Theme.ms(600ms) : Theme.ms(120ms); easing: dimming ? ease-out : ease-in-out; }
+    animate title-glow { duration: dimming ? Theme.ms(600ms) : Theme.ms(200ms); easing: dimming ? ease-out : ease-in-out; }
+
+    // border trace overlay: three strokes for the glow, plus the bright head
+    property <length> perimeter: 2 * (card.width + card.height) - 8 * radius + 2 * 3.14159 * radius;
+    property <string> outline: "M " + (radius / 1px) + " 0 H " + ((card.width - radius) / 1px)
+        + " A " + (radius / 1px) + " " + (radius / 1px) + " 0 0 1 " + (card.width / 1px) + " " + (radius / 1px)
+        + " V " + ((card.height - radius) / 1px)
+        + " A " + (radius / 1px) + " " + (radius / 1px) + " 0 0 1 " + ((card.width - radius) / 1px) + " " + (card.height / 1px)
+        + " H " + (radius / 1px)
+        + " A " + (radius / 1px) + " " + (radius / 1px) + " 0 0 1 0 " + ((card.height - radius) / 1px)
+        + " V " + (radius / 1px)
+        + " A " + (radius / 1px) + " " + (radius / 1px) + " 0 0 1 " + (radius / 1px) + " 0 Z";
+
+    if glow > 0: Rectangle {
+        x: card.x;
+        y: card.y;
+        width: card.width;
+        height: card.height;
+        opacity: glow;
+        for layer in [
+            { w: 7.0, a: 0.18 },
+            { w: 3.5, a: 0.45 },
+            { w: 1.5, a: 1.0 },
+        ]: Path {
+            width: parent.width;
+            height: parent.height;
+            viewbox-width: card.width / 1px;
+            viewbox-height: card.height / 1px;
+            commands: root.outline;
+            stroke: root.accent.with-alpha(layer.a);
+            stroke-width: Theme.px(layer.w);
+            stroke-line-cap: round;
+            stroke-dash-array: [2000px, 2000px];
+            stroke-dash-offset: 2000px - perimeter * trace;
+        }
+        if trace > 0 && trace < 1: Path {
+            width: parent.width;
+            height: parent.height;
+            viewbox-width: card.width / 1px;
+            viewbox-height: card.height / 1px;
+            commands: root.outline;
+            stroke: Theme.glow-core.mix(root.accent, 0.5);
+            stroke-width: Theme.px(2.5);
+            stroke-line-cap: round;
+            stroke-dash-array: [18px, 2000px];
+            stroke-dash-offset: 18px - perimeter * trace;
+        }
+    }
+}

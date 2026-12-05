@@ -1,0 +1,380 @@
+import { Theme } from "theme.slint";
+import { Button, CheckBox, ComboBox, LineEdit, Slider, ScrollView } from "std-widgets.slint";
+
+export struct PaletteEntry {
+    hex: string,
+    colour: color,
+}
+
+export struct TopicRow {
+    id: int,
+    title: string,
+    colour: color,
+    colour-hex: string,
+    archived: bool,
+}
+
+component SectionTitle inherits Text {
+    color: Theme.text-2;
+    font-size: Theme.px(11);
+    font-weight: 600;
+    letter-spacing: 0.4px;
+}
+
+component Row inherits HorizontalLayout {
+    in property <string> label;
+    spacing: Theme.px(12);
+    alignment: space-between;
+    Text {
+        text: root.label;
+        color: Theme.text;
+        font-size: Theme.px(12);
+        vertical-alignment: center;
+    }
+}
+
+export component SettingsWindow inherits Window {
+    title: "Scatterbrain settings";
+    width: Theme.px(420);
+    height: Theme.px(520);
+    background: Theme.surface;
+    default-font-family: Theme.font;
+
+    in-out property <[TopicRow]> topics: [];
+    in-out property <[PaletteEntry]> palette: [];
+    in-out property <int> theme-index: 0;
+    in-out property <float> opacity-value: 100;
+    in-out property <int> scale-index: 1;
+    in-out property <int> font-index: 0;
+    in-out property <int> layer-index: 0;
+    in-out property <bool> lock: false;
+    in-out property <float> speed: 1.0;
+    in-out property <bool> reduce: false;
+    in-out property <bool> autostart: true;
+    in-out property <string> hotkey: "Ctrl+Alt+Space";
+    in-out property <string> hotkey-status: "";
+    in-out property <string> import-summary: "";
+    in-out property <string> data-path: "";
+    in-out property <string> version: "";
+    in-out property <string> update-status: "";
+    in-out property <string> update-url: "";
+    in-out property <int> section: 0;
+
+    callback add-topic(string);
+    callback rename-topic(int, string);
+    callback recolour-topic(int, string);
+    callback move-topic(int, int);
+    callback archive-topic(int);
+    callback restore-topic(int);
+    callback set-theme(int);
+    callback set-opacity(float);
+    callback set-scale(int);
+    callback set-font(int);
+    callback set-layer(int);
+    callback set-lock(bool);
+    callback set-speed(float);
+    callback preview-intro();
+    callback set-reduce(bool);
+    callback set-autostart(bool);
+    callback set-hotkey(string);
+    callback export-data();
+    callback import-data();
+    callback confirm-import();
+    callback cancel-import();
+    callback open-folder();
+    callback check-updates();
+    callback open-url(string);
+
+    property <int> palette-for: -1;
+
+    VerticalLayout {
+        padding: Theme.px(16);
+        spacing: Theme.px(12);
+
+        // section switcher
+        HorizontalLayout {
+            spacing: Theme.px(4);
+            for name[i] in ["Topics", "Appearance", "Behaviour", "Data", "About"]: Rectangle {
+                height: Theme.px(28);
+                border-radius: Theme.px(4);
+                background: root.section == i ? Theme.hover : (tab-ta.has-hover ? Theme.hover.with-alpha(0.5) : transparent);
+                Text {
+                    text: name;
+                    color: root.section == i ? Theme.text : Theme.text-2;
+                    font-size: Theme.px(12);
+                    font-weight: root.section == i ? 600 : 400;
+                    horizontal-alignment: center;
+                    vertical-alignment: center;
+                }
+                tab-ta := TouchArea {
+                    mouse-cursor: pointer;
+                    clicked => { root.section = i; }
+                }
+            }
+        }
+        Rectangle { height: 1px; background: Theme.rule; }
+
+        ScrollView {
+            vertical-stretch: 1;
+            VerticalLayout {
+                alignment: start;
+                spacing: Theme.px(10);
+                padding-right: Theme.px(6);
+
+                if root.section == 0: VerticalLayout {
+                    spacing: Theme.px(6);
+                    SectionTitle { text: "TOPICS"; }
+                    for t[i] in root.topics: VerticalLayout {
+                        spacing: Theme.px(4);
+                        HorizontalLayout {
+                            spacing: Theme.px(8);
+                            Rectangle {
+                                width: Theme.px(18);
+                                height: Theme.px(18);
+                                y: (parent.height - self.height) / 2;
+                                border-radius: Theme.px(4);
+                                background: t.colour;
+                                opacity: t.archived ? 0.4 : 1;
+                                TouchArea {
+                                    mouse-cursor: pointer;
+                                    clicked => { root.palette-for = root.palette-for == t.id ? -1 : t.id; }
+                                }
+                            }
+                            name-edit := LineEdit {
+                                text: t.title;
+                                enabled: !t.archived;
+                                horizontal-stretch: 1;
+                                accepted(s) => { root.rename-topic(t.id, s); }
+                                edited(s) => { root.rename-topic(t.id, s); }
+                            }
+                            Button { text: "\u{2191}"; enabled: i > 0 && !t.archived; clicked => { root.move-topic(t.id, -1); } }
+                            Button { text: "\u{2193}"; enabled: i < root.topics.length - 1 && !t.archived; clicked => { root.move-topic(t.id, 1); } }
+                            Button {
+                                text: t.archived ? "Restore" : "Archive";
+                                clicked => { if (t.archived) { root.restore-topic(t.id); } else { root.archive-topic(t.id); } }
+                            }
+                        }
+                        if root.palette-for == t.id: HorizontalLayout {
+                            spacing: Theme.px(6);
+                            padding-left: Theme.px(26);
+                            for c in root.palette: Rectangle {
+                                width: Theme.px(18);
+                                height: Theme.px(18);
+                                border-radius: Theme.px(4);
+                                background: c.colour;
+                                border-width: c.hex == t.colour-hex ? 2px : 0;
+                                border-color: Theme.text;
+                                TouchArea {
+                                    mouse-cursor: pointer;
+                                    clicked => { root.recolour-topic(t.id, c.hex); }
+                                }
+                            }
+                            hex := LineEdit {
+                                text: t.colour-hex;
+                                width: Theme.px(80);
+                                accepted(s) => { root.recolour-topic(t.id, s); }
+                            }
+                        }
+                    }
+                    HorizontalLayout {
+                        spacing: Theme.px(8);
+                        padding-top: Theme.px(6);
+                        new-topic := LineEdit {
+                            placeholder-text: "New topic";
+                            horizontal-stretch: 1;
+                            accepted(s) => { if (s != "") { root.add-topic(s); self.text = ""; } }
+                        }
+                        Button {
+                            text: "Add";
+                            primary: true;
+                            clicked => { if (new-topic.text != "") { root.add-topic(new-topic.text); new-topic.text = ""; } }
+                        }
+                    }
+                }
+
+                if root.section == 1: VerticalLayout {
+                    spacing: Theme.px(10);
+                    SectionTitle { text: "APPEARANCE"; }
+                    Row {
+                        label: "Theme";
+                        ComboBox {
+                            model: ["Follow Windows", "Light", "Dark"];
+                            current-index <=> root.theme-index;
+                            width: Theme.px(170);
+                            selected => { root.set-theme(self.current-index); }
+                        }
+                    }
+                    Row {
+                        label: "Window opacity";
+                        HorizontalLayout {
+                            spacing: Theme.px(8);
+                            Slider {
+                                width: Theme.px(130);
+                                minimum: 70;
+                                maximum: 100;
+                                step: 1;
+                                value <=> root.opacity-value;
+                                changed(v) => { root.set-opacity(v); }
+                            }
+                            Text { text: round(root.opacity-value) + " %"; color: Theme.text-2; font-size: Theme.px(12); vertical-alignment: center; width: Theme.px(36); }
+                        }
+                    }
+                    Row {
+                        label: "Size";
+                        ComboBox {
+                            model: ["90 %", "100 %", "115 %", "130 %"];
+                            current-index <=> root.scale-index;
+                            width: Theme.px(170);
+                            selected => { root.set-scale(self.current-index); }
+                        }
+                    }
+                    Row {
+                        label: "Font";
+                        ComboBox {
+                            model: ["Segoe UI Variable", "Atkinson Hyperlegible"];
+                            current-index <=> root.font-index;
+                            width: Theme.px(170);
+                            selected => { root.set-font(self.current-index); }
+                        }
+                    }
+                }
+
+                if root.section == 2: VerticalLayout {
+                    spacing: Theme.px(10);
+                    SectionTitle { text: "BEHAVIOUR"; }
+                    Row {
+                        label: "Layer";
+                        ComboBox {
+                            model: ["On desktop", "On top"];
+                            current-index <=> root.layer-index;
+                            width: Theme.px(170);
+                            selected => { root.set-layer(self.current-index); }
+                        }
+                    }
+                    CheckBox { text: "Lock positions"; checked <=> root.lock; toggled => { root.set-lock(self.checked); } }
+                    Row {
+                        label: "Intro and animation speed";
+                        HorizontalLayout {
+                            spacing: Theme.px(8);
+                            Slider {
+                                width: Theme.px(110);
+                                minimum: 0.25;
+                                maximum: 2;
+                                step: 0.05;
+                                value <=> root.speed;
+                                changed(v) => { root.set-speed(v); }
+                            }
+                            Text { text: (round(root.speed * 100) / 100) + "x"; color: Theme.text-2; font-size: Theme.px(12); vertical-alignment: center; width: Theme.px(36); }
+                            Button { text: "Preview"; clicked => { root.preview-intro(); } }
+                        }
+                    }
+                    CheckBox { text: "Reduce motion"; checked <=> root.reduce; toggled => { root.set-reduce(self.checked); } }
+                    CheckBox { text: "Start with Windows"; checked <=> root.autostart; toggled => { root.set-autostart(self.checked); } }
+                    Row {
+                        label: "Bring to front hotkey";
+                        LineEdit {
+                            width: Theme.px(170);
+                            text <=> root.hotkey;
+                            accepted(s) => { root.set-hotkey(s); }
+                        }
+                    }
+                    if root.hotkey-status != "": Text {
+                        text: root.hotkey-status;
+                        color: #d9534f;
+                        font-size: Theme.px(11);
+                        wrap: word-wrap;
+                    }
+                    Text {
+                        text: "Press Enter in the hotkey field to apply. Use names like Ctrl+Alt+Space or Ctrl+Shift+F9.";
+                        color: Theme.text-3;
+                        font-size: Theme.px(11);
+                        wrap: word-wrap;
+                    }
+                }
+
+                if root.section == 3: VerticalLayout {
+                    spacing: Theme.px(10);
+                    SectionTitle { text: "DATA"; }
+                    Text {
+                        text: "Everything you type lives in one file. The last five versions are kept next to it.";
+                        color: Theme.text-2;
+                        font-size: Theme.px(12);
+                        wrap: word-wrap;
+                    }
+                    Text {
+                        text: root.data-path;
+                        color: Theme.text-3;
+                        font-size: Theme.px(11);
+                        wrap: word-wrap;
+                    }
+                    HorizontalLayout {
+                        spacing: Theme.px(8);
+                        alignment: start;
+                        Button { text: "Export a copy"; clicked => { root.export-data(); } }
+                        Button { text: "Import a copy"; clicked => { root.import-data(); } }
+                        Button { text: "Open data folder"; clicked => { root.open-folder(); } }
+                    }
+                    if root.import-summary != "": Rectangle {
+                        border-radius: Theme.px(6);
+                        background: Theme.hover;
+                        VerticalLayout {
+                            padding: Theme.px(12);
+                            spacing: Theme.px(8);
+                            Text {
+                                text: root.import-summary;
+                                color: Theme.text;
+                                font-size: Theme.px(12);
+                                wrap: word-wrap;
+                            }
+                            Text {
+                                text: "Importing replaces the current data. The current file is kept as a backup.";
+                                color: Theme.text-2;
+                                font-size: Theme.px(11);
+                                wrap: word-wrap;
+                            }
+                            HorizontalLayout {
+                                spacing: Theme.px(8);
+                                alignment: start;
+                                Button { text: "Replace my data"; primary: true; clicked => { root.confirm-import(); } }
+                                Button { text: "Cancel"; clicked => { root.cancel-import(); } }
+                            }
+                        }
+                    }
+                }
+
+                if root.section == 4: VerticalLayout {
+                    spacing: Theme.px(10);
+                    SectionTitle { text: "ABOUT"; }
+                    Text {
+                        text: "Scatterbrain " + root.version;
+                        color: Theme.text;
+                        font-size: Theme.px(12);
+                    }
+                    Text {
+                        text: "Small cards on the desktop with the next three steps for each thing you have going. The app only goes online when you check for updates.";
+                        color: Theme.text-2;
+                        font-size: Theme.px(12);
+                        wrap: word-wrap;
+                    }
+                    HorizontalLayout {
+                        spacing: Theme.px(8);
+                        alignment: start;
+                        Button { text: "Check for updates"; clicked => { root.check-updates(); } }
+                        Button {
+                            text: "Download";
+                            primary: true;
+                            visible: root.update-url != "";
+                            clicked => { root.open-url(root.update-url); }
+                        }
+                    }
+                    if root.update-status != "": Text {
+                        text: root.update-status;
+                        color: Theme.text-2;
+                        font-size: Theme.px(12);
+                        wrap: word-wrap;
+                    }
+                }
+            }
+        }
+    }
+}

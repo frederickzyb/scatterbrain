@@ -1,0 +1,34 @@
+// Colours, metrics and timing shared by every window. Set from Rust.
+
+export global Theme {
+    in-out property <bool> dark: false;
+    in-out property <float> opacity: 1.0;
+    in-out property <float> speed: 1.0;
+    in-out property <bool> reduce-motion: false;
+    in-out property <string> font: "Segoe UI Variable Text";
+    in-out property <float> scale: 1.0;
+
+    out property <color> surface: dark ? #2b2b2b : #f9f9f9;
+    out property <color> surface-2: dark ? #383838 : #ffffff;
+    out property <color> border: dark ? #ffffff1c : #0000001a;
+    out property <color> text: dark ? #f3f3f3 : #1b1b1b;
+    out property <color> text-2: dark ? #f3f3f3b0 : #1b1b1bb0;
+    out property <color> text-3: dark ? #f3f3f3a8 : #1b1b1ba8;
+    out property <color> rule: dark ? #ffffff16 : #00000014;
+    out property <color> hover: dark ? #ffffff0e : #0000000a;
+    out property <color> shadow: dark ? #00000070 : #00000030;
+    out property <color> glow-core: dark ? #ffffff : #ffffff;
+
+    // scaled lengths
+    public pure function px(v: float) -> length {
+        return v * 1px * scale;
+    }
+    // durations for fades: scaled by speed, kept short with reduce motion
+    public pure function ms(base: duration) -> duration {
+        return reduce-motion ? 120ms : base * (1 / speed);
+    }
+    // durations for movement: zero with reduce motion
+    public pure function mv(base: duration) -> duration {
+        return reduce-motion ? 0ms : base * (1 / speed);
+    }
+}

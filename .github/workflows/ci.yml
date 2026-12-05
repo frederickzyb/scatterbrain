@@ -1,0 +1,77 @@
+name: build
+
+on:
+  push:
+    branches: [main]
+    tags: ["v*"]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  check:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: clippy, rustfmt
+      - uses: Swatinem/rust-cache@v2
+      - run: cargo fmt --all
+      - run: git diff > fmt.diff; git diff --stat
+      - uses: actions/upload-artifact@v4
+        with:
+          name: fmt-diff
+          path: fmt.diff
+      - run: git diff --exit-code --quiet
+      - run: cargo clippy --workspace --all-targets -- -D warnings
+      - run: cargo test --workspace
+      - uses: actions/upload-artifact@v4
+        with:
+          name: cargo-lock
+          path: Cargo.lock
+
+  build:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - run: cargo build --release -p scatterbrain
+      - run: choco install nsis -y --no-progress
+      - run: New-Item -ItemType Directory -Force dist | Out-Null
+      - run: |
+          $v = (Select-String -Path app/Cargo.toml -Pattern '^version = "(.*)"').Matches[0].Groups[1].Value
+          & "${env:ProgramFiles(x86)}\NSIS\makensis.exe" /V2 "/DVERSION=$v" installer/scatterbrain.nsi
+      - uses: actions/upload-artifact@v4
+        with:
+          name: installer
+          path: dist/*.exe
+          if-no-files-found: error
+      - uses: softprops/action-gh-release@v2
+        if: startsWith(github.ref, 'refs/tags/')
+        with:
+          files: dist/*.exe
+          body: |
+            Scatterbrain puts small cards on your Windows desktop, one per thing you have going, each with the next three steps and the last thing you finished.
+
+            Download the setup file below and run it. Windows shows a SmartScreen warning because the app is not signed yet. Click More info, then Run anyway. Running the setup over an older install keeps your cards and notes.
+
+  smoke:
+    needs: build
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          name: installer
+          path: installer
+      - name: Install, launch, measure, screenshot, upgrade, uninstall
+        shell: pwsh
+        run: ./.github/smoke.ps1 -Installer (Get-ChildItem installer/*.exe | Select-Object -First 1).FullName
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: smoke
+          path: smoke/

@@ -1,0 +1,92 @@
+import { Theme } from "theme.slint";
+import { ScrollView } from "std-widgets.slint";
+
+export struct WeekEntry {
+    text: string,
+    when: string,
+}
+
+export struct WeekGroup {
+    title: string,
+    colour: color,
+    count: int,
+    entries: [WeekEntry],
+}
+
+// Everything finished in the last seven days, grouped by topic. No totals,
+// no streaks, nothing to fall short of.
+export component WeekWindow inherits Window {
+    title: "Done this week";
+    width: Theme.px(360);
+    height: Theme.px(440);
+    background: Theme.surface;
+    default-font-family: Theme.font;
+
+    in property <[WeekGroup]> groups: [];
+
+    ScrollView {
+        VerticalLayout {
+            padding: Theme.px(18);
+            spacing: Theme.px(14);
+            alignment: start;
+
+            if root.groups.length == 0: Text {
+                text: "Nothing finished in the last seven days yet. The next small step counts.";
+                color: Theme.text-2;
+                font-size: Theme.px(12);
+                wrap: word-wrap;
+            }
+
+            for g in root.groups: VerticalLayout {
+                spacing: Theme.px(4);
+                HorizontalLayout {
+                    spacing: Theme.px(8);
+                    height: Theme.px(24);
+                    VerticalLayout {
+                        alignment: center;
+                        Rectangle {
+                            width: Theme.px(8);
+                            height: Theme.px(8);
+                            border-radius: self.width / 2;
+                            background: g.colour;
+                        }
+                    }
+                    Text {
+                        text: g.title;
+                        color: Theme.text;
+                        font-size: Theme.px(13);
+                        font-weight: 600;
+                        vertical-alignment: center;
+                        horizontal-stretch: 1;
+                    }
+                    Text {
+                        text: g.count;
+                        color: Theme.text-3;
+                        font-size: Theme.px(12);
+                        vertical-alignment: center;
+                    }
+                }
+                Rectangle { height: 1px; background: g.colour.with-alpha(0.6); }
+                for e in g.entries: HorizontalLayout {
+                    spacing: Theme.px(8);
+                    padding-left: Theme.px(16);
+                    height: Theme.px(22);
+                    Text {
+                        text: e.text;
+                        color: Theme.text;
+                        font-size: Theme.px(12);
+                        vertical-alignment: center;
+                        overflow: elide;
+                        horizontal-stretch: 1;
+                    }
+                    Text {
+                        text: e.when;
+                        color: Theme.text-3;
+                        font-size: Theme.px(11);
+                        vertical-alignment: center;
+                    }
+                }
+            }
+        }
+    }
+}

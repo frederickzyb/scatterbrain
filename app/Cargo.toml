@@ -1,0 +1,42 @@
+[package]
+name = "scatterbrain"
+version = "1.0.0"
+edition = "2021"
+publish = false
+
+[[bin]]
+name = "scatterbrain"
+path = "src/main.rs"
+
+[dependencies]
+scatterbrain-core = { path = "../crates/core" }
+slint = { version = "1.19", default-features = false, features = ["std", "compat-1-2", "renderer-software"] }
+# the fluent widgets ship svg icons; the svg decoder lives behind this internal feature
+i-slint-core = { version = "1.19", default-features = false, features = ["svg", "image-decoders"] }
+tray-icon = { version = "0.27", default-features = false }
+global-hotkey = "0.10"
+winreg = "0.56"
+serde_json = "1"
+
+[dependencies.windows-sys]
+version = "0.61"
+features = [
+  "Win32_Foundation",
+  "Win32_UI_WindowsAndMessaging",
+  "Win32_Graphics_Gdi",
+  "Win32_Graphics_Dwm",
+  "Win32_UI_Input_KeyboardAndMouse",
+  "Win32_UI_HiDpi",
+  "Win32_UI_Shell",
+  "Win32_Networking_WinHttp",
+  "Win32_UI_Accessibility",
+  "Win32_UI_Controls_Dialogs",
+  "Win32_System_DataExchange",
+  "Win32_System_Memory",
+  "Win32_System_Threading",
+  "Win32_System_LibraryLoader",
+]
+
+[build-dependencies]
+slint-build = "1.19"
+winresource = "0.1"
