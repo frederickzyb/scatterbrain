@@ -366,7 +366,8 @@ foreach ($dpi in 125, 150) {
   Write-Host ("screen at $dpi : " + [System.Windows.Forms.Screen]::PrimaryScreen.Bounds)
   Start-Process -FilePath $exe; Pause 5000; (Shell).MinimizeAll(); Pause 500
   Shot "dpi-$dpi"
-  $c = CardRects | Sort-Object -Property @{Expression = "L"; Descending = $true }, @{Expression = "T"; Descending = $false } | Select-Object -First 1
+  # the Work card still holds two steps, so both scalings have one to swipe
+  $c = CardRects | Sort-Object L | Select-Object -First 1
   $cards = CardRects; Write-Host ("dpi $dpi card rects: " + (($cards | ForEach-Object { "$($_.L),$($_.T),$($_.R),$($_.B)" }) -join " "))
   $f = $dpi / 100.0
   Zoom "dpi-$dpi" ($c.L + 10) ($c.T + 10) 200 100
