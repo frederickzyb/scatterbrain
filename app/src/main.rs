@@ -442,8 +442,6 @@ impl App {
             if let Some(w) = self.windows.get(&topic) {
                 w.set_undo_visible(true);
             }
-            let cleared = self.data.topic(topic).is_ok_and(|t| t.items.is_empty());
-            self.celebrate(topic, cleared);
         }
     }
 
@@ -753,6 +751,12 @@ fn wire_topic(app: &Shared, id: u64, w: &TopicWindow) {
         );
     });
 
+    let a = app.clone();
+    w.on_reward(move || {
+        let mut app = a.borrow_mut();
+        let cleared = app.data.topic(id).is_ok_and(|t| t.items.len() == 1);
+        app.celebrate(id, cleared);
+    });
     let a = app.clone();
     w.on_undo(move || a.borrow_mut().undo());
 

@@ -27,6 +27,8 @@ component ItemRow inherits Rectangle {
     in property <int> enter-from;
     out property <bool> editing: false;
     callback complete(int, length);
+    // the reward starts as the item sets off, the data change follows when it has left
+    callback leave(length);
     callback edit(int, string, string);
     callback reorder(int, int);
     callback focus-move(int);
@@ -342,6 +344,7 @@ component ItemRow inherits Rectangle {
     function fly() {
         if (leaving) { return; }
         leaving = true;
+        root.leave(root.y + root.height / 2);
         exit-ms = Theme.mv(clamp(((root.width + Theme.px(16) - offset-x) / 1px) / max(velocity, 0.9) * 1ms, 120ms, 320ms));
         axis = 0;
         offset-x = root.width + Theme.px(16);
@@ -446,6 +449,7 @@ export component TopicWindow inherits Window {
     callback drag-start();
     callback add(string, string);
     callback complete(int);
+    callback reward();
     callback undo();
     callback edit(int, string, string);
     callback reorder(int, int);
@@ -637,7 +641,8 @@ export component TopicWindow inherits Window {
                 enter-mode: root.enter-mode;
                 enter-from: root.enter-from;
                 tick => { root.tick(); }
-                complete(id, y) => { root.complete(id); root.fire-burst(y + content.y); root.flash-last(); root.focused-index = -1; keys.focus(); }
+                leave(y) => { root.reward(); root.fire-burst(y + content.y); }
+                complete(id, y) => { root.complete(id); root.flash-last(); root.focused-index = -1; keys.focus(); }
                 edit(id, t, d) => { root.edit(id, t, d); }
                 reorder(from, to) => { root.reorder(from, to); }
                 focus-move(d) => { root.focused-index = clamp(i + d, 0, root.items.length - 1); }
