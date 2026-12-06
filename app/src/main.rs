@@ -531,7 +531,7 @@ impl App {
                 let weak = w.as_weak();
                 Timer::single_shot(Duration::from_millis(600), move || {
                     if let Some(w) = weak.upgrade() {
-                        if w.get_reward_gen() == generation {
+                        if w.get_reward_gen() == generation as i32 {
                             glow::release(&w);
                         }
                     }
