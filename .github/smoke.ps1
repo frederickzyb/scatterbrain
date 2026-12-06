@@ -16,6 +16,20 @@ Add-Type @"
 using System; using System.Text; using System.Runtime.InteropServices; using System.Collections.Generic;
 public class Win {
   [DllImport("user32.dll")] public static extern bool SetCursorPos(int x, int y);
+  [DllImport("user32.dll")] public static extern bool SetProcessDpiAwarenessContext(IntPtr c);
+  [StructLayout(LayoutKind.Sequential, CharSet = CharSet.Unicode)] public struct DEVMODE {
+    [MarshalAs(UnmanagedType.ByValTStr, SizeConst = 32)] public string dmDeviceName; public short dmSpecVersion, dmDriverVersion, dmSize, dmDriverExtra; public int dmFields;
+    public int dmPositionX, dmPositionY, dmDisplayOrientation, dmDisplayFixedOutput; public short dmColor, dmDuplex, dmYResolution, dmTTOption, dmCollate;
+    [MarshalAs(UnmanagedType.ByValTStr, SizeConst = 32)] public string dmFormName; public short dmLogPixels; public int dmBitsPerPel, dmPelsWidth, dmPelsHeight, dmDisplayFlags, dmDisplayFrequency;
+    public int dmICMMethod, dmICMIntent, dmMediaType, dmDitherType, dmReserved1, dmReserved2, dmPanningWidth, dmPanningHeight; }
+  [DllImport("user32.dll", CharSet = CharSet.Unicode)] static extern bool EnumDisplaySettings(string d, int n, ref DEVMODE m);
+  [DllImport("user32.dll", CharSet = CharSet.Unicode)] static extern int ChangeDisplaySettings(ref DEVMODE m, int f);
+  public static int SetMode(int w, int h) {
+    var m = new DEVMODE(); m.dmSize = (short)Marshal.SizeOf(m);
+    if (!EnumDisplaySettings(null, -1, ref m)) return -99;
+    m.dmPelsWidth = w; m.dmPelsHeight = h; m.dmFields = 0x80000 | 0x100000;
+    return ChangeDisplaySettings(ref m, 0);
+  }
   [DllImport("user32.dll")] public static extern bool SystemParametersInfo(uint a, uint p, IntPtr v, uint f);
   [DllImport("user32.dll")] public static extern void mouse_event(uint f, int dx, int dy, uint d, IntPtr e);
   [DllImport("user32.dll")] static extern bool EnumWindows(EnumProc cb, IntPtr l);
@@ -48,6 +62,8 @@ public class Win {
   }
 }
 "@
+# physical pixels everywhere, also after the scaling changes at the end
+[Win]::SetProcessDpiAwarenessContext([IntPtr](-4)) | Out-Null
 function Save-Screen([string]$Path) {
   $b = [System.Windows.Forms.Screen]::PrimaryScreen.Bounds
   $bmp = New-Object System.Drawing.Bitmap $b.Width, $b.Height
@@ -94,7 +110,7 @@ function DragFrames($x1, $y1, $x2, $y2, $steps, $ms, [string]$Name, $release = $
   }
 }
 function CardRects {
-  [Win]::List() | Where-Object { $_ -match "Scatterbrain" -and $_ -match "rect=(-?\d+),(-?\d+),(-?\d+),(-?\d+)" } | ForEach-Object {
+  [Win]::List() | Where-Object { $_ -match "Scatterbrain" -and $_ -notmatch "title=Scatterbrain settings" -and $_ -match "rect=(-?\d+),(-?\d+),(-?\d+),(-?\d+)" } | ForEach-Object {
     [void]($_ -match "rect=(-?\d+),(-?\d+),(-?\d+),(-?\d+)"); [pscustomobject]@{ L = [int]$Matches[1]; T = [int]$Matches[2]; R = [int]$Matches[3]; B = [int]$Matches[4] }
   }
 }
@@ -339,11 +355,15 @@ Start-Process -FilePath $exe -ArgumentList "--settings"; Pause 1500; Shot "ui-30
 Keys "%{F4}"; Pause 300
 
 # ---- the same launch and one swipe at 125 and 150 % display scaling ----
+# a 1024x768 display only offers 100 and 125 %, a larger mode also offers 150 %
+Write-Host ("display mode 1600x1200: " + [Win]::SetMode(1600, 1200)); Pause 2000
+Write-Host ("screen now: " + [System.Windows.Forms.Screen]::PrimaryScreen.Bounds)
 foreach ($dpi in 125, 150) {
   Stop-Process -Name scatterbrain -Force -ErrorAction SilentlyContinue; Pause 1000
   # relative to the recommended scaling: 1 is the next step up (125 %), 2 the one after (150 %)
   $ok = [Win]::SystemParametersInfo(0x009F, [uint32]($dpi / 25 - 4), [IntPtr]::Zero, 1)
   Write-Host "dpi $dpi override set: $ok"; Pause 2500
+  Write-Host ("screen at $dpi : " + [System.Windows.Forms.Screen]::PrimaryScreen.Bounds)
   Start-Process -FilePath $exe; Pause 5000; (Shell).MinimizeAll(); Pause 500
   Shot "dpi-$dpi"
   $c = CardRects | Sort-Object -Property @{Expression = "L"; Descending = $true }, @{Expression = "T"; Descending = $false } | Select-Object -First 1
@@ -355,6 +375,7 @@ foreach ($dpi in 125, 150) {
   Write-Host ("dpi $dpi working set MB: " + [math]::Round(($procs | Measure-Object -Property WorkingSet64 -Sum).Sum / 1MB, 1))
 }
 [Win]::SystemParametersInfo(0x009F, 0, [IntPtr]::Zero, 1) | Out-Null
+[Win]::SetMode(1024, 768) | Out-Null
 
 Stop-Process -Name scatterbrain -Force -ErrorAction SilentlyContinue
 Start-Sleep -Seconds 2
