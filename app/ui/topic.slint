@@ -53,7 +53,7 @@ component ItemRow inherits Rectangle {
     // swipe progress up to the threshold, the click past it, and the exit
     property <length> threshold: root.width * 0.4;
     property <float> progress: clamp(offset-x / threshold, 0, 1);
-    property <bool> past: axis == 1 && offset-x > threshold;
+    property <bool> past: (axis == 1 || leaving) && offset-x > threshold;
     property <float> fill-alpha: past ? 0.95 : 0.25 + 0.5 * progress;
     property <float> pop: 0;
     property <bool> pop-on: false;
@@ -65,6 +65,9 @@ component ItemRow inherits Rectangle {
     property <float> velocity: 0; // px per ms, positive to the right
     property <duration> exit-ms: 200ms;
     property <float> stretch: 0;
+    // Minimal and reduce motion keep the fill, the check and a plain fade
+    property <bool> lively-exit: Theme.celebration > 0 && !Theme.reduce-motion;
+    property <duration> fade-ms: max(exit-ms, Theme.ms(120ms));
 
     animate fill-alpha { duration: Theme.ms(100ms); }
     animate pop { duration: pop-on ? Theme.mv(180ms) : 0ms; easing: ease-out; }
@@ -77,7 +80,7 @@ component ItemRow inherits Rectangle {
 
     // rows created after a completion spring up into place, an undone row slides back in
     init => {
-        if (enter-mode == 1 && index >= enter-from) {
+        if (enter-mode == 1 && index >= enter-from && lively-exit) {
             nudge-on = false;
             nudge-y = base-h + Theme.px(2);
             nudge-on = true;
@@ -91,7 +94,7 @@ component ItemRow inherits Rectangle {
     }
 
     changed past => {
-        if (past) {
+        if (past && lively-exit) {
             pop-on = false;
             pop = 1;
             pop-on = true;
@@ -112,7 +115,7 @@ component ItemRow inherits Rectangle {
     changed hovering => { if (!hovering) { hover-fired = false; } }
 
     leave-timer := Timer {
-        interval: exit-ms + 20ms;
+        interval: fade-ms + 20ms;
         running: leaving;
         triggered => {
             self.running = false;
@@ -149,7 +152,7 @@ component ItemRow inherits Rectangle {
         clip: true;
         background: root.accent.with-alpha(fill-alpha);
         opacity: leaving ? 0 : 1;
-        animate opacity { duration: exit-ms; }
+        animate opacity { duration: fade-ms; }
         Path {
             x: Theme.px(6);
             y: (parent.height - self.height) / 2;
@@ -166,14 +169,14 @@ component ItemRow inherits Rectangle {
     }
 
     // the soft ring around the item, strongest at the threshold
-    if axis == 1 && progress > 0.02: Image {
+    if (axis == 1 || leaving) && progress > 0.02: Image {
         x: offset-x - Theme.px(12);
         y: -Theme.px(12);
         width: parent.width + Theme.px(24);
         height: base-h + Theme.px(24);
         source: root.halo;
         image-fit: fill;
-        opacity: progress * progress * (past ? 1 : 0.7);
+        opacity: progress * progress * (past ? 1 : 0.7) * row-opacity;
     }
 
     body := Rectangle {
@@ -185,7 +188,7 @@ component ItemRow inherits Rectangle {
         border-radius: Theme.px(4);
         background: (fs.has-focus || ta.has-hover) && !editing && offset-x <= 0 ? Theme.hover : transparent;
         animate x { duration: leaving ? exit-ms : (axis == 0 ? Theme.mv(220ms) : 0ms); easing: leaving ? ease-in : ease-out; }
-        animate opacity { duration: leaving ? exit-ms : Theme.ms(200ms); }
+        animate opacity { duration: leaving ? fade-ms : Theme.ms(200ms); }
 
         VerticalLayout {
             visible: !editing;
@@ -347,9 +350,11 @@ component ItemRow inherits Rectangle {
         root.leave(root.y + root.height / 2);
         exit-ms = Theme.mv(clamp(((root.width + Theme.px(16) - offset-x) / 1px) / max(velocity, 0.9) * 1ms, 120ms, 320ms));
         axis = 0;
-        offset-x = root.width + Theme.px(16);
+        if (lively-exit) {
+            offset-x = root.width + Theme.px(16);
+            stretch = 1;
+        }
         row-opacity = 0;
-        stretch = 1;
     }
 
     function finish() {
@@ -442,6 +447,7 @@ export component TopicWindow inherits Window {
     in-out property <float> flash: 0;
     in-out property <bool> flash-on: false;
     in-out property <int> enter-mode: 0;
+    in-out property <int> reward-gen: 0;
     in-out property <int> enter-from: -1;
     property <float> last-t: 0;
     property <bool> last-on: false;
@@ -490,6 +496,7 @@ export component TopicWindow inherits Window {
     }
 
     function flash-last() {
+        if (Theme.celebration == 0 || Theme.reduce-motion) { return; }
         last-on = false;
         last-t = 1;
         last-on = true;

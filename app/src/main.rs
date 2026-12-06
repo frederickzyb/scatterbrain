@@ -91,6 +91,8 @@ struct App {
     intro_playing: bool,
     combo: u32,
     combo_at: Instant,
+    /// Counts rewards so a halo release only runs for the latest one.
+    reward_gen: u64,
     rng: u64,
 }
 
@@ -494,6 +496,7 @@ impl App {
             return;
         }
         let n = (if cleared { 18 } else { 8 }) + self.combo as usize + (if lively { 3 } else { 0 });
+        let sparks = 1 + (self.rand() > 0.5) as usize;
         let mut ps = Vec::with_capacity(n);
         for i in 0..n {
             let (a, b, c, d) = (self.rand(), self.rand(), self.rand(), self.rand());
@@ -502,11 +505,14 @@ impl App {
                 v: 18.0 + b * 26.0,
                 s: 2.0 + c * 3.0,
                 g: 4.0 + d * 8.0,
-                light: i < 2,
+                light: i < sparks,
             });
         }
+        self.reward_gen += 1;
+        let generation = self.reward_gen;
         let w = &self.windows[&topic];
         w.set_particles(ModelRc::new(VecModel::from(ps)));
+        w.set_reward_gen(generation as i32);
         let strength = (0.45 + combo * 0.06 + if lively { 0.12 } else { 0.0 }).min(0.9);
         let weak = w.as_weak();
         if cleared {
@@ -525,7 +531,9 @@ impl App {
                 let weak = w.as_weak();
                 Timer::single_shot(Duration::from_millis(600), move || {
                     if let Some(w) = weak.upgrade() {
-                        glow::release(&w);
+                        if w.get_reward_gen() == generation {
+                            glow::release(&w);
+                        }
                     }
                 });
             });
@@ -1422,6 +1430,7 @@ fn main() {
         intro_playing: false,
         combo: 0,
         combo_at: Instant::now(),
+        reward_gen: 0,
         rng: std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)
             .map(|d| d.as_nanos() as u64)

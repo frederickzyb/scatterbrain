@@ -17,8 +17,8 @@ const POP: &[u8] = include_bytes!("../assets/sounds/pop.wav");
 const CLEAR: &[u8] = include_bytes!("../assets/sounds/clear.wav");
 
 thread_local! {
-    // PlaySound reads the buffer while it plays, so the last one is kept alive
-    static PLAYING: RefCell<Vec<u8>> = const { RefCell::new(Vec::new()) };
+    // PlaySound reads the buffer while it plays, so the last two are kept alive
+    static PLAYING: RefCell<[Vec<u8>; 2]> = const { RefCell::new([Vec::new(), Vec::new()]) };
 }
 
 /// `pitch` 1.0 is as recorded, `volume` 0 to 1. A new sound replaces one
@@ -31,16 +31,16 @@ pub fn play(s: Sound, pitch: f32, volume: f32) {
     };
     let wav = render(src, pitch, volume);
     PLAYING.with(|p| {
-        let old = std::mem::replace(&mut *p.borrow_mut(), wav);
-        let ptr = p.borrow().as_ptr();
+        let mut p = p.borrow_mut();
+        p.swap(0, 1);
+        p[0] = wav;
         unsafe {
             PlaySoundW(
-                ptr as *const u16,
+                p[0].as_ptr() as *const u16,
                 std::ptr::null_mut(),
                 SND_MEMORY | SND_ASYNC | SND_NODEFAULT,
             )
         };
-        drop(old);
     });
 }
 
