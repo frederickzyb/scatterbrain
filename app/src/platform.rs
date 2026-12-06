@@ -556,6 +556,19 @@ impl Win32Window {
                 Some(0)
             }
             WM_ERASEBKGND => Some(1),
+            // the margin only carries glows and the shadow, so a click there
+            // belongs to whichever card lies underneath
+            WM_NCHITTEST if self.kind == WindowKind::Widget => {
+                let x = (lparam & 0xffff) as i16 as i32;
+                let y = ((lparam >> 16) & 0xffff) as i16 as i32;
+                let r = self.outer_rect();
+                let m = (crate::MARGIN as f32 * self.scale.get()) as i32;
+                if x < r.left + m || x >= r.right - m || y < r.top + m || y >= r.bottom - m {
+                    Some(HTTRANSPARENT as LRESULT)
+                } else {
+                    Some(HTCLIENT as LRESULT)
+                }
+            }
             WM_SETCURSOR => {
                 if (lparam & 0xffff) as u32 == HTCLIENT {
                     unsafe { SetCursor(LoadCursorW(std::ptr::null_mut(), IDC_ARROW)) };
