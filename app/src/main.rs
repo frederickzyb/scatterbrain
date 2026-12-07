@@ -20,6 +20,7 @@ use std::cell::RefCell;
 use std::collections::HashMap;
 use std::path::PathBuf;
 use std::rc::Rc;
+use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 use windows_sys::Win32::Foundation::{GetLastError, ERROR_ALREADY_EXISTS, HWND};
 use windows_sys::Win32::System::Threading::CreateMutexW;
@@ -93,6 +94,10 @@ struct App {
     combo_at: Instant,
     streak: u32,
     note: usize,
+    // each topic's chord tones until the next quiet spell
+    chords: HashMap<u64, Vec<f32>>,
+    key: u32,
+    chord_base: usize,
     /// Counts rewards so a halo release only runs for the latest one.
     reward_gen: u64,
     rng: u64,
@@ -468,11 +473,20 @@ impl App {
     /// scaled by the celebration level and by completions in quick succession.
     fn celebrate(&mut self, topic: u64, cleared: bool) {
         let now = Instant::now();
-        self.combo = if now.duration_since(self.combo_at) < Duration::from_secs(180) {
-            (self.combo + 1).min(5)
-        } else {
-            1
-        };
+        let idle = now.duration_since(self.combo_at) >= Duration::from_secs(180);
+        // after a quiet spell every card draws a fresh chord in a fresh key;
+        // a few random numbers per completion, nothing runs in between
+        if idle || self.chords.is_empty() {
+            self.chords.clear();
+            self.key = (self.rand() * 12.0) as u32 % 12;
+            self.chord_base = (self.rand() * sound::DEGREE_COUNT as f32) as usize;
+        }
+        if !self.chords.contains_key(&topic) {
+            let degree = self.chord_base + self.chords.len();
+            self.chords
+                .insert(topic, sound::chord_tones(self.key, degree));
+        }
+        self.combo = if !idle { (self.combo + 1).min(5) } else { 1 };
         self.combo_at = now;
         let s = self.data.settings.clone();
         let combo = (self.combo - 1) as f32;
@@ -486,10 +500,11 @@ impl App {
         }
         if s.sound {
             let volume = s.volume as f32 / 100.0;
+            let tones = &self.chords[&topic];
             if chord {
-                sound::chord(volume);
+                sound::chord(tones, volume);
             } else {
-                sound::note(self.note, volume);
+                sound::note(tones, self.note, volume);
             }
         }
         if !chord {
@@ -599,6 +614,8 @@ struct Flags {
     settings: bool,
     week: bool,
     replay: bool,
+    // sent by the installer: close the running copy cleanly so it saves first
+    quit: bool,
 }
 
 fn flags() -> Flags {
@@ -608,6 +625,7 @@ fn flags() -> Flags {
             "--settings" => f.settings = true,
             "--week" => f.week = true,
             "--replay" => f.replay = true,
+            "--quit" => f.quit = true,
             _ => {}
         }
     }
@@ -621,7 +639,9 @@ fn single_instance(f: Flags) -> bool {
         let h = CreateMutexW(std::ptr::null(), 0, name.as_ptr());
         if !h.is_null() && GetLastError() == ERROR_ALREADY_EXISTS {
             let other = platform::find_existing();
-            if !other.is_null() {
+            if !other.is_null() && f.quit {
+                PostMessageW(other, platform::WM_APP_QUIT, 0, 0);
+            } else if !other.is_null() {
                 PostMessageW(other, platform::WM_APP_SHOW_ALL, 0, 0);
                 if f.settings {
                     PostMessageW(other, platform::WM_APP_OPEN_SETTINGS, 0, 0);
@@ -1117,25 +1137,53 @@ fn wire_settings(app: &Shared, s: &SettingsWindow) {
         let dir = a.borrow().dir.clone();
         win::open(&dir.display().to_string());
     });
-    s.on_open_url(|url| win::open(&url));
+    // the release found by the last check, kept for the update button
+    let found: Arc<Mutex<Option<update::Latest>>> = Arc::default();
     let weak = s.as_weak();
+    let f = found.clone();
     s.on_check_updates(move || {
         let Some(s) = weak.upgrade() else {
             return;
         };
         s.set_update_status("Checking\u{2026}".into());
-        s.set_update_url("".into());
+        s.set_update_version("".into());
         let weak = weak.clone();
+        let f = f.clone();
         // one request on a worker thread, then back to the UI thread with the answer
         std::thread::spawn(move || {
             let result = update::fetch_latest();
             let _ = weak.upgrade_in_event_loop(move |s| match result {
-                Ok(latest) if update::is_newer(&latest.version, env!("CARGO_PKG_VERSION")) => {
+                Ok(latest) if update::is_newer(&latest.version, &update::current_version()) => {
                     s.set_update_status(format!("Version {} is available.", latest.version).into());
-                    s.set_update_url(latest.url.into());
+                    s.set_update_version(latest.version.clone().into());
+                    *f.lock().unwrap() = Some(latest);
                 }
                 Ok(_) => s.set_update_status("You have the latest version.".into()),
                 Err(e) => s.set_update_status(format!("Could not check: {e}.").into()),
+            });
+        });
+    });
+    let weak = s.as_weak();
+    s.on_install_update(move || {
+        // taken, so a second click or check cannot start a second install
+        let (Some(s), Some(latest)) = (weak.upgrade(), found.lock().unwrap().take()) else {
+            return;
+        };
+        s.set_update_version("".into());
+        s.set_update_status(format!("Downloading version {}\u{2026}", latest.version).into());
+        let weak = weak.clone();
+        let found = found.clone();
+        std::thread::spawn(move || {
+            let result = update::install(&latest);
+            let _ = weak.upgrade_in_event_loop(move |s| match result {
+                Ok(()) => s.set_update_status(
+                    "Installing. Scatterbrain closes and opens again in a moment.".into(),
+                ),
+                Err(e) => {
+                    s.set_update_status(format!("Could not update: {e}.").into());
+                    s.set_update_version(latest.version.clone().into());
+                    *found.lock().unwrap() = Some(latest);
+                }
             });
         });
     });
@@ -1388,8 +1436,12 @@ fn handle_event(app: &Shared, ev: AppEvent) {
 fn main() {
     let started = Instant::now();
     let f = flags();
-    if !single_instance(f) {
+    if !single_instance(f) || f.quit {
         return;
+    }
+    // an update that found the exe locked moved it aside; it is free now
+    if let Ok(exe) = std::env::current_exe() {
+        std::fs::remove_file(exe.with_file_name("scatterbrain.old.exe")).ok();
     }
     platform::install();
 
@@ -1434,6 +1486,9 @@ fn main() {
         combo_at: Instant::now(),
         streak: 0,
         note: 0,
+        chords: HashMap::new(),
+        key: 0,
+        chord_base: 0,
         reward_gen: 0,
         rng: std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)

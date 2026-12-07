@@ -3,7 +3,7 @@ $ErrorActionPreference = "Stop"
 New-Item -ItemType Directory -Force smoke | Out-Null
 
 Write-Host "Installing $Installer"
-$p = Start-Process -FilePath $Installer -ArgumentList "/S" -Wait -PassThru
+$p = Start-Process -FilePath $Installer -ArgumentList "/S" -PassThru; [void]$p.Handle; $p.WaitForExit()   # -Wait would also wait for the app the installer starts again
 if ($p.ExitCode -ne 0) { throw "installer exit code $($p.ExitCode)" }
 
 $dir = Join-Path $env:LOCALAPPDATA "Scatterbrain"
@@ -335,17 +335,23 @@ $before = (Get-Content $json -Raw | ConvertFrom-Json)
 $autostartBefore = (Get-ItemProperty "HKCU:\Software\Microsoft\Windows\CurrentVersion\Run" -ErrorAction SilentlyContinue).Scatterbrain
 $un = Join-Path $dir "uninstall.exe"
 $unBefore = (Get-Item $un).LastWriteTimeUtc   # the exe keeps its build time, the uninstaller is written fresh
-$p = Start-Process -FilePath $Installer -ArgumentList "/S" -Wait -PassThru
+$oldPid = (Get-Process scatterbrain).Id
+$p = Start-Process -FilePath $Installer -ArgumentList "/S" -PassThru; [void]$p.Handle; $p.WaitForExit()   # -Wait would also wait for the app the installer starts again
 if ($p.ExitCode -ne 0) { throw "upgrade installer exit code $($p.ExitCode)" }
-if (Get-Process scatterbrain -ErrorAction SilentlyContinue) { throw "the installer left the old app running" }
+Start-Sleep -Seconds 3
+$new = Get-Process scatterbrain -ErrorAction SilentlyContinue
+if (-not $new) { throw "the app was not running again after the upgrade" }
+if ($new.Id -eq $oldPid) { throw "the old copy was not replaced" }
+if (Test-Path (Join-Path $dir "scatterbrain.old.exe")) { throw "the running copy did not close in time and had to be moved aside" }
 if ((Get-Item $un).LastWriteTimeUtc -le $unBefore) { throw "the installer did not write the new files" }
 $after = (Get-Content $json -Raw | ConvertFrom-Json)
 $autostartAfter = (Get-ItemProperty "HKCU:\Software\Microsoft\Windows\CurrentVersion\Run" -ErrorAction SilentlyContinue).Scatterbrain
-if (($before | ConvertTo-Json -Depth 20 -Compress) -ne ($after | ConvertTo-Json -Depth 20 -Compress)) { throw "the data file changed during the upgrade" }
+# the relaunched copy may write the file again, so compare the content without window positions
+function Content($d) { $d.topics | ForEach-Object { $_.PSObject.Properties.Remove("position"); $_ } | ConvertTo-Json -Depth 20 -Compress }
+if ((Content $before) -ne (Content $after)) { throw "the data file changed during the upgrade" }
 if (-not $autostartBefore -or $autostartBefore -ne $autostartAfter) { throw "autostart entry changed: '$autostartBefore' -> '$autostartAfter'" }
 Write-Host ("upgrade kept the data file ({0} topics, first '{1}') and the autostart entry" -f $after.topics.Count, $after.topics[0].title)
-Start-Process -FilePath $exe
-Start-Sleep -Seconds 5
+Start-Sleep -Seconds 2
 (Shell).MinimizeAll(); Pause 500
 Shot "ui-28-after-upgrade-dark"
 $titles = ((Get-Content $json -Raw | ConvertFrom-Json).topics | ForEach-Object { $_.title }) -join ", "

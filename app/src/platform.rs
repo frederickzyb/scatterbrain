@@ -45,6 +45,7 @@ pub const WM_APP_SHOW_ALL: u32 = WM_APP + 2;
 pub const WM_APP_OPEN_SETTINGS: u32 = WM_APP + 3;
 pub const WM_APP_OPEN_WEEK: u32 = WM_APP + 4;
 pub const WM_APP_REPLAY: u32 = WM_APP + 5;
+pub const WM_APP_QUIT: u32 = WM_APP + 6;
 const WM_MOUSELEAVE: u32 = 0x02A3;
 
 type Queue = Arc<Mutex<VecDeque<Box<dyn FnOnce() + Send>>>>;
@@ -632,6 +633,10 @@ impl Win32Window {
             }
             WM_APP_REPLAY => {
                 push_event(AppEvent::Replay);
+                Some(0)
+            }
+            WM_APP_QUIT => {
+                slint::quit_event_loop().ok();
                 Some(0)
             }
             _ => None,

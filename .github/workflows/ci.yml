@@ -64,6 +64,7 @@ jobs:
   smoke:
     needs: build
     runs-on: windows-latest
+    timeout-minutes: 30
     steps:
       - uses: actions/checkout@v4
       - uses: actions/download-artifact@v4
@@ -78,3 +79,30 @@ jobs:
         with:
           name: smoke
           path: smoke/
+
+  update:
+    needs: build
+    runs-on: windows-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          name: installer
+          path: installer
+      - name: Fetch the previous release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          $v = (Select-String -Path app/Cargo.toml -Pattern '^version = "(.*)"').Matches[0].Groups[1].Value
+          $tag = gh release list --exclude-drafts --json tagName -q ".[].tagName" | Where-Object { $_ -ne "v$v" } | Select-Object -First 1
+          gh release download $tag -p "*_x64-setup.exe" -D previous
+          "LATEST=$((gh release view --json tagName -q .tagName).TrimStart('v'))" >> $env:GITHUB_ENV
+      - name: Update from the previous release, running and closed, with pages, silent and in the app
+        shell: pwsh
+        run: ./.github/update.ps1 -Installer (Get-ChildItem installer/*.exe)[0].FullName -Previous (Get-ChildItem previous/*.exe)[0].FullName -Latest $env:LATEST
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: update
+          path: update/

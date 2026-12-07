@@ -60,7 +60,7 @@ export component SettingsWindow inherits Window {
     in-out property <string> data-path: "";
     in-out property <string> version: "";
     in-out property <string> update-status: "";
-    in-out property <string> update-url: "";
+    in-out property <string> update-version: "";
     in-out property <int> section: 0;
 
     callback add-topic(string);
@@ -89,7 +89,7 @@ export component SettingsWindow inherits Window {
     callback cancel-import();
     callback open-folder();
     callback check-updates();
-    callback open-url(string);
+    callback install-update();
 
     property <int> palette-for: -1;
 
@@ -382,7 +382,7 @@ export component SettingsWindow inherits Window {
                         font-size: Theme.px(12);
                     }
                     Text {
-                        text: "Small cards on the desktop with the next three steps for each thing you have going. The app only goes online when you check for updates.";
+                        text: "Small cards on the desktop with the next three steps for each thing you have going. The app only goes online when you check for or install an update.";
                         color: Theme.text-2;
                         font-size: Theme.px(12);
                         wrap: word-wrap;
@@ -392,10 +392,10 @@ export component SettingsWindow inherits Window {
                         alignment: start;
                         Button { text: "Check for updates"; clicked => { root.check-updates(); } }
                         Button {
-                            text: "Download";
+                            text: "Update to " + root.update-version;
                             primary: true;
-                            visible: root.update-url != "";
-                            clicked => { root.open-url(root.update-url); }
+                            visible: root.update-version != "";
+                            clicked => { root.install-update(); }
                         }
                     }
                     if root.update-status != "": Text {

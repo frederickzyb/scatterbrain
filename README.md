@@ -10,13 +10,13 @@ Download the setup file from the [latest release](https://github.com/frederickzy
 
 ## Update
 
-Open Settings from the tray icon, go to About and click Check for updates. Or download the newest setup file and run it over the old one. Your cards and notes are kept.
+Open Settings from the tray icon, go to About, click Check for updates and then Update. Scatterbrain downloads the new version from GitHub, checks it against the checksum GitHub publishes, closes, installs it and opens again. You can also run a newer setup file over the old one at any time, with the app open or closed. Either way your cards and notes are kept. The app only goes online when you click one of these buttons.
 
 ## Use
 
 Type a step into a card and press Enter. A card holds three steps, no more.
 Hover a step to read its detail. Add a detail with Shift+Enter or the plus.
-Swipe a step left or right to finish it, and a glockenspiel note plays. Undo appears for a few seconds. The sound and the finishing effects can be turned down or off under Behaviour in Settings.
+Swipe a step left or right to finish it, and a glockenspiel note plays. Each card has its own chord, drawn afresh after a few quiet minutes. Undo appears for a few seconds. The sound and the finishing effects can be turned down or off under Behaviour in Settings.
 Click the pen in a card's corner for a free note. Hover the pen to read it.
 Right click the tray icon for settings, more cards, and what you finished this week.
 
