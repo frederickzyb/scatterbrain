@@ -16,6 +16,20 @@ Add-Type @"
 using System; using System.Text; using System.Runtime.InteropServices; using System.Collections.Generic;
 public class Win {
   [DllImport("user32.dll")] public static extern bool SetCursorPos(int x, int y);
+  [DllImport("user32.dll")] public static extern bool SetProcessDpiAwarenessContext(IntPtr c);
+  [StructLayout(LayoutKind.Sequential, CharSet = CharSet.Unicode)] public struct DEVMODE {
+    [MarshalAs(UnmanagedType.ByValTStr, SizeConst = 32)] public string dmDeviceName; public short dmSpecVersion, dmDriverVersion, dmSize, dmDriverExtra; public int dmFields;
+    public int dmPositionX, dmPositionY, dmDisplayOrientation, dmDisplayFixedOutput; public short dmColor, dmDuplex, dmYResolution, dmTTOption, dmCollate;
+    [MarshalAs(UnmanagedType.ByValTStr, SizeConst = 32)] public string dmFormName; public short dmLogPixels; public int dmBitsPerPel, dmPelsWidth, dmPelsHeight, dmDisplayFlags, dmDisplayFrequency;
+    public int dmICMMethod, dmICMIntent, dmMediaType, dmDitherType, dmReserved1, dmReserved2, dmPanningWidth, dmPanningHeight; }
+  [DllImport("user32.dll", CharSet = CharSet.Unicode)] static extern bool EnumDisplaySettings(string d, int n, ref DEVMODE m);
+  [DllImport("user32.dll", CharSet = CharSet.Unicode)] static extern int ChangeDisplaySettings(ref DEVMODE m, int f);
+  public static int SetMode(int w, int h) {
+    var m = new DEVMODE(); m.dmSize = (short)Marshal.SizeOf(m);
+    if (!EnumDisplaySettings(null, -1, ref m)) return -99;
+    m.dmPelsWidth = w; m.dmPelsHeight = h; m.dmFields = 0x80000 | 0x100000;
+    return ChangeDisplaySettings(ref m, 0);
+  }
   [DllImport("user32.dll")] public static extern bool SystemParametersInfo(uint a, uint p, IntPtr v, uint f);
   [DllImport("user32.dll")] public static extern void mouse_event(uint f, int dx, int dy, uint d, IntPtr e);
   [DllImport("user32.dll")] static extern bool EnumWindows(EnumProc cb, IntPtr l);
@@ -48,6 +62,8 @@ public class Win {
   }
 }
 "@
+# physical pixels everywhere, also after the scaling changes at the end
+[Win]::SetProcessDpiAwarenessContext([IntPtr](-4)) | Out-Null
 function Save-Screen([string]$Path) {
   $b = [System.Windows.Forms.Screen]::PrimaryScreen.Bounds
   $bmp = New-Object System.Drawing.Bitmap $b.Width, $b.Height
@@ -78,6 +94,25 @@ function Drag($x1, $y1, $x2, $y2, $steps = 24, $ms = 14) {
   MoveTo $x1 $y1; Start-Sleep -Milliseconds 120; Down; Start-Sleep -Milliseconds 120
   for ($i = 1; $i -le $steps; $i++) { MoveTo ([int]($x1 + ($x2 - $x1) * $i / $steps)) ([int]($y1 + ($y2 - $y1) * $i / $steps)); Start-Sleep -Milliseconds $ms }
   Start-Sleep -Milliseconds 120; Up; Start-Sleep -Milliseconds 150
+}
+# drag with screenshots along the way: before release at the given fractions, then after release
+function DragFrames($x1, $y1, $x2, $y2, $steps, $ms, [string]$Name, $release = $true) {
+  MoveTo $x1 $y1; Start-Sleep -Milliseconds 120; Down; Start-Sleep -Milliseconds 120
+  $n = 0
+  for ($i = 1; $i -le $steps; $i++) {
+    MoveTo ([int]($x1 + ($x2 - $x1) * $i / $steps)) ([int]($y1 + ($y2 - $y1) * $i / $steps)); Start-Sleep -Milliseconds $ms
+    if ($i -eq [int]($steps * 0.3) -or $i -eq [int]($steps * 0.6) -or $i -eq $steps) { Shot ("$Name-drag{0}" -f $n); $n++ }
+  }
+  if ($release) {
+    Up
+    $at = 0
+    foreach ($after in 60, 150, 300, 600) { Start-Sleep -Milliseconds ($after - $at); $at = $after; Shot ("$Name-after{0}" -f $after) }
+  }
+}
+function CardRects {
+  [Win]::List() | Where-Object { $_ -match "Scatterbrain" -and $_ -notmatch "title=Scatterbrain settings" -and $_ -match "rect=(-?\d+),(-?\d+),(-?\d+),(-?\d+)" } | ForEach-Object {
+    [void]($_ -match "rect=(-?\d+),(-?\d+),(-?\d+),(-?\d+)"); [pscustomobject]@{ L = [int]$Matches[1]; T = [int]$Matches[2]; R = [int]$Matches[3]; B = [int]$Matches[4] }
+  }
 }
 function Keys($s) { [System.Windows.Forms.SendKeys]::SendWait($s); Start-Sleep -Milliseconds 150 }
 function Hover($x, $y, $ms) { MoveTo $x $y; Start-Sleep -Milliseconds $ms }
@@ -172,7 +207,8 @@ Write-Host ($summary | ConvertTo-Json -Depth 3)
 $rects = [Win]::List() | Where-Object { $_ -match "Scatterbrain" } | ForEach-Object {
   if ($_ -match "rect=(-?\d+),(-?\d+),(-?\d+),(-?\d+)") { [pscustomobject]@{ L = [int]$Matches[1]; T = [int]$Matches[2]; R = [int]$Matches[3] } }
 }
-$u = @{ L = ($rects.L | Measure-Object -Minimum).Minimum; T = ($rects.T | Measure-Object -Minimum).Minimum; R = ($rects.R | Measure-Object -Maximum).Maximum; B = ($rects.T | Measure-Object -Maximum).Maximum + 8 + 176 + 12 }
+# window rects carry a 24 px transparent margin; the picture keeps 8 of it
+$u = @{ L = ($rects.L | Measure-Object -Minimum).Minimum + 16; T = ($rects.T | Measure-Object -Minimum).Minimum + 16; R = ($rects.R | Measure-Object -Maximum).Maximum - 16; B = ($rects.T | Measure-Object -Maximum).Maximum + 24 + 176 + 12 }
 $full = [System.Drawing.Bitmap]::FromFile((Resolve-Path "smoke/screen.png"))
 $crop = $full.Clone([System.Drawing.Rectangle]::new($u.L, $u.T, $u.R - $u.L, $u.B - $u.T), $full.PixelFormat)
 $crop.Save((Join-Path (Get-Location) "smoke/cards.png"), [System.Drawing.Imaging.ImageFormat]::Png); $crop.Dispose(); $full.Dispose()
@@ -180,7 +216,8 @@ $crop.Save((Join-Path (Get-Location) "smoke/cards.png"), [System.Drawing.Imaging
 # ---- interactions on the first card (Work, top of the column, one example step) ----
 # window rect is 248 x 440; the card sits 8 px in; header centre is 27 px below the card top
 $card = $rects | Sort-Object -Property @{Expression = "L"; Descending = $true }, @{Expression = "T"; Descending = $false } | Select-Object -First 1
-$L = $card.L; $T = $card.T; $R = $card.R
+# the interaction offsets below were measured with an 8 px margin, so take 16 px off the 24 px one
+$L = $card.L + 16; $T = $card.T + 16; $R = $card.R - 16
 $cx = [int](($L + $R) / 2)
 $titleY = $T + 35
 $penX = $R - 30
@@ -204,6 +241,39 @@ Click $cx $titleY; Keys "^z"; Pause 400; Shot "ui-10-after-undo"
 Drag ($L + 30) (ItemY 0) ($R - 10) (ItemY 0) 20 12; Pause 6500; Shot "ui-11-undo-gone-last-line"
 Click $cx (ItemY 0); Keys "{DELETE}"; Pause 600; Shot "ui-12-delete-key-completes"
 Keys "^z"; Pause 400; Shot "ui-13-delete-undone"
+
+# ---- the completion reward: drag past the threshold and back, a slow drag, a fast flick, an emptied list, five in a row ----
+MoveTo ($L + 30) (ItemY 0); Pause 120; Down; Pause 120
+for ($i = 1; $i -le 12; $i++) { MoveTo ($L + 30 + 10 * $i) (ItemY 0); Pause 30 }; Shot "sw-01-past-threshold"
+for ($i = 11; $i -ge 2; $i--) { MoveTo ($L + 30 + 10 * $i) (ItemY 0); Pause 30 }; Shot "sw-02-back-below"
+Up; Pause 400; Shot "sw-03-released-below-still-there"
+DragFrames ($L + 30) (ItemY 0) ($R - 20) (ItemY 0) 30 30 "sw-04-slow"
+DragFrames ($L + 30) (ItemY 0) ($R - 20) (ItemY 0) 4 8 "sw-05-flick"
+Pause 1500; Shot "sw-06-list-empty-after-clear"
+Click $cx (EntryY 0); foreach ($text in "Water the plants", "Call the bank", "Fix the bike") { Keys "$text{ENTER}"; Pause 200 }
+Shot "sw-07-three-added"
+DragFrames ($L + 30) (ItemY 0) ($R - 20) (ItemY 0) 10 12 "sw-08-combo3"
+DragFrames ($L + 30) (ItemY 0) ($R - 20) (ItemY 0) 10 12 "sw-09-combo4"
+DragFrames ($L + 30) (ItemY 0) ($R - 20) (ItemY 0) 10 12 "sw-10-combo5-and-clear"
+Pause 1500
+Click $cx (EntryY 0); Keys "Reply to the landlord by Friday{ENTER}"; Pause 200; Keys "Book the dentist"; Keys "+{ENTER}"; Keys "ask about a Tuesday slot{ENTER}"; Pause 400; Shot "sw-11-two-steps-again"
+foreach ($n in "sw-04-slow-drag1", "sw-04-slow-drag2", "sw-04-slow-after60", "sw-04-slow-after150", "sw-05-flick-after60", "sw-05-flick-after150", "sw-05-flick-after300", "sw-10-combo5-and-clear-after150", "sw-10-combo5-and-clear-after300") {
+  Zoom $n ($L - 30) ($T + 40) 300 110
+}
+# everything must be back at rest: measure again after the celebrations
+Pause 2500
+$procs = Get-AppProcs
+$t0 = ($procs | ForEach-Object { $_.TotalProcessorTime.TotalSeconds } | Measure-Object -Sum).Sum; $c0 = Get-Date
+Start-Sleep -Seconds 4
+$procs = Get-AppProcs
+$t1 = ($procs | ForEach-Object { $_.TotalProcessorTime.TotalSeconds } | Measure-Object -Sum).Sum
+$after = [ordered]@{
+  working_set_mb = [math]::Round(($procs | Measure-Object -Property WorkingSet64 -Sum).Sum / 1MB, 1)
+  private_mb = [math]::Round(($procs | Measure-Object -Property PrivateMemorySize64 -Sum).Sum / 1MB, 1)
+  idle_cpu_percent_all_cores = [math]::Round(100 * ($t1 - $t0) / (((Get-Date) - $c0).TotalSeconds * [Environment]::ProcessorCount), 2)
+}
+Write-Host ("after celebrations: " + ($after | ConvertTo-Json -Compress))
+$after | ConvertTo-Json | Set-Content smoke/metrics-after-celebrations.json
 Hover $penX $titleY 600; Shot "ui-14-pen-hover-empty"
 Click $penX $titleY; Pause 300; Keys "Ideas that are not steps yet"; Pause 200; Shot "ui-15-note-editing"
 Click ($L - 80) ($T + 300); Pause 400; Shot "ui-16-note-saved-marker"
@@ -237,9 +307,12 @@ Drag $hx ($hy - 150) $hx ($hy - 300) 20 12; Pause 400; Shot "ui-24c-locked-card-
 Write-Host ("rects while locked: " + (Rects))
 Click ($sL + 24) ($sT + 176); Pause 300
 # the first card sits at 520,158 after the drags above; zooms show the halo at 5x
-# the settings window covers the first card, so the lit light theme is judged on the second card at 768,232
+# the settings window covers the first card, so the lit light theme is judged on the second card
+$first = CardRects | Sort-Object L | Select-Object -First 1
+$second = CardRects | Where-Object { $_.L -gt $first.L } | Sort-Object T | Select-Object -First 1
+Write-Host ("work card " + ($first | ConvertTo-Json -Compress) + " home card " + ($second | ConvertTo-Json -Compress))
 Click ($sL + 365) ($sT + 211); Pause 300; Shot "ui-24d-preview-trace"; Pause 600; Shot "ui-24d-preview-mid"; Pause 800; Shot "ui-24d-preview-home"; Pause 2300
-Zoom "ui-24d-preview-home" 762 226 140 80; Zoom "ui-24d-preview-home" 890 226 140 80 "-corner"
+Zoom "ui-24d-preview-home" ($second.L + 10) ($second.T + 10) 140 80; Zoom "ui-24d-preview-home" ($second.R - 150) ($second.T + 10) 140 80 "-corner"
 # the preview leaves the cards in front, so the first click only brings the settings window back
 Click ($sL + $tabs[1]) $tabY; Pause 300; Click ($sL + $tabs[1]) $tabY; Pause 300
 Click ($sL + 310) ($sT + 142); Pause 500; Shot "ui-24e-theme-dropdown"
@@ -248,7 +321,7 @@ Keys "%{F4}"; Pause 400
 Start-Process -FilePath $exe -ArgumentList "--week"; Pause 1500; Shot "ui-25-done-this-week"
 Keys "%{F4}"; Pause 400
 Start-Process -FilePath $exe -ArgumentList "--replay"; Pause 300; Shot "ui-26-replay-trace"; Pause 600; Shot "ui-26-replay-mid"; Pause 2500; Shot "ui-27-replay-end"
-Zoom "ui-26-replay-trace" 514 152 140 80; Zoom "ui-26-replay-mid" 514 152 140 80; Zoom "ui-26-replay-mid" 640 152 140 80 "-corner"; Zoom "ui-27-replay-end" 514 152 140 80
+Zoom "ui-26-replay-trace" ($first.L + 10) ($first.T + 10) 140 80; Zoom "ui-26-replay-mid" ($first.L + 10) ($first.T + 10) 140 80; Zoom "ui-26-replay-mid" ($first.R - 150) ($first.T + 10) 140 80 "-corner"; Zoom "ui-27-replay-end" ($first.L + 10) ($first.T + 10) 140 80
 
 Write-Host "---- data file ----"
 Get-Content $json | Write-Host
@@ -280,6 +353,30 @@ Start-Process -FilePath $exe -ArgumentList "--week"; Pause 1500; Shot "ui-29-dar
 Keys "%{F4}"; Pause 300
 Start-Process -FilePath $exe -ArgumentList "--settings"; Pause 1500; Shot "ui-30-dark-settings"
 Keys "%{F4}"; Pause 300
+
+# ---- the same launch and one swipe at 125 and 150 % display scaling ----
+# a 1024x768 display only offers 100 and 125 %, a larger mode also offers 150 %
+Write-Host ("display mode 1600x1200: " + [Win]::SetMode(1600, 1200)); Pause 2000
+Write-Host ("screen now: " + [System.Windows.Forms.Screen]::PrimaryScreen.Bounds)
+foreach ($dpi in 125, 150) {
+  Stop-Process -Name scatterbrain -Force -ErrorAction SilentlyContinue; Pause 1000
+  # relative to the recommended scaling: 1 is the next step up (125 %), 2 the one after (150 %)
+  $ok = [Win]::SystemParametersInfo(0x009F, [uint32]($dpi / 25 - 4), [IntPtr]::Zero, 1)
+  Write-Host "dpi $dpi override set: $ok"; Pause 2500
+  Write-Host ("screen at $dpi : " + [System.Windows.Forms.Screen]::PrimaryScreen.Bounds)
+  Start-Process -FilePath $exe; Pause 5000; (Shell).MinimizeAll(); Pause 500
+  Shot "dpi-$dpi"
+  # the Work card still holds two steps, so both scalings have one to swipe
+  $c = CardRects | Sort-Object L | Select-Object -First 1
+  $cards = CardRects; Write-Host ("dpi $dpi card rects: " + (($cards | ForEach-Object { "$($_.L),$($_.T),$($_.R),$($_.B)" }) -join " "))
+  $f = $dpi / 100.0
+  Zoom "dpi-$dpi" ($c.L + 10) ($c.T + 10) 200 100
+  DragFrames ([int]($c.L + 54 * $f)) ([int]($c.T + 84 * $f)) ([int]($c.R - 26 * $f)) ([int]($c.T + 84 * $f)) 12 12 "dpi-$dpi-swipe"
+  $procs = Get-AppProcs
+  Write-Host ("dpi $dpi working set MB: " + [math]::Round(($procs | Measure-Object -Property WorkingSet64 -Sum).Sum / 1MB, 1))
+}
+[Win]::SystemParametersInfo(0x009F, 0, [IntPtr]::Zero, 1) | Out-Null
+[Win]::SetMode(1024, 768) | Out-Null
 
 Stop-Process -Name scatterbrain -Force -ErrorAction SilentlyContinue
 Start-Sleep -Seconds 2

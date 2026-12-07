@@ -6,35 +6,106 @@ export struct ItemData {
     detail: string,
 }
 
-// One next step. Hover expands the detail, double click edits, a sideways
-// drag completes, a vertical drag reorders, and the keyboard does all of it.
+export struct Particle {
+    a: float,
+    v: float,
+    s: float,
+    g: float,
+    light: bool,
+}
+
+// One next step. Hover expands the detail, double click edits, a drag to the
+// right completes, a vertical drag reorders, and the keyboard does all of it.
 component ItemRow inherits Rectangle {
     in property <ItemData> item;
     in property <int> index;
     in property <int> count;
     in property <color> accent;
     in property <bool> focused-by-parent;
+    in property <image> halo;
+    in property <int> enter-mode;
+    in property <int> enter-from;
     out property <bool> editing: false;
     callback complete(int, length);
+    // the reward starts as the item sets off, the data change follows when it has left
+    callback leave(length);
     callback edit(int, string, string);
     callback reorder(int, int);
     callback focus-move(int);
     callback focus-me();
+    callback tick();
 
     property <length> base-h: Theme.px(24);
     property <bool> has-detail: item.detail != "";
     property <bool> hovering: ta.has-hover || fs.has-focus;
-    property <bool> expanded: has-detail && hover-fired && hovering && !editing;
+    property <bool> expanded: has-detail && hover-fired && hovering && !editing && axis != 1;
     property <bool> hover-fired: false;
     property <length> detail-h: has-detail ? detail-text.preferred-height + Theme.px(4) : 0;
     property <length> offset-x: 0;
     property <length> offset-y: 0;
+    property <length> nudge-y: 0;
+    property <bool> nudge-on: false;
     property <int> axis: 0; // 0 undecided, 1 horizontal, 2 vertical
+    property <bool> holding: false;
     property <bool> leaving: false;
     property <float> row-opacity: 1;
 
+    // swipe progress up to the threshold, the click past it, and the exit
+    property <length> threshold: root.width * 0.4;
+    property <float> progress: clamp(offset-x / threshold, 0, 1);
+    property <bool> past: (axis == 1 || leaving) && offset-x > threshold;
+    property <float> fill-alpha: past ? 0.95 : 0.25 + 0.5 * progress;
+    property <float> pop: 0;
+    property <bool> pop-on: false;
+    property <float> squash: 0;
+    property <bool> squash-on: false;
+    property <float> check-scale: past ? 1 + 0.3 * pop : 0.9 * progress;
+    property <length> last-x: 0;
+    property <duration> last-t: 0ms;
+    property <float> velocity: 0; // px per ms, positive to the right
+    property <duration> exit-ms: 200ms;
+    property <float> stretch: 0;
+    // Minimal and reduce motion keep the fill, the check and a plain fade
+    property <bool> lively-exit: Theme.celebration > 0 && !Theme.reduce-motion;
+    property <duration> fade-ms: max(exit-ms, Theme.ms(120ms));
+
+    animate fill-alpha { duration: Theme.ms(100ms); }
+    animate pop { duration: pop-on ? Theme.mv(180ms) : 0ms; easing: ease-out; }
+    animate squash { duration: squash-on ? Theme.mv(120ms) : 0ms; easing: ease-out; }
+    animate nudge-y { duration: nudge-on ? Theme.mv(260ms) : 0ms; easing: cubic-bezier(0.3, 1.3, 0.5, 1); }
+    animate stretch { duration: exit-ms; easing: ease-in; }
+
     height: editing ? edit-box.preferred-height : base-h + (expanded ? detail-h : 0);
     animate height { duration: Theme.mv(180ms); easing: ease-out; }
+
+    // rows created after a completion spring up into place, an undone row slides back in
+    init => {
+        if (enter-mode == 1 && index >= enter-from && lively-exit) {
+            nudge-on = false;
+            nudge-y = base-h + Theme.px(2);
+            nudge-on = true;
+            nudge-y = 0;
+        } else if (enter-mode == 2 && index == enter-from) {
+            axis = 1;
+            offset-x = Theme.px(200);
+            axis = 0;
+            offset-x = 0;
+        }
+    }
+
+    changed past => {
+        if (past && lively-exit) {
+            pop-on = false;
+            pop = 1;
+            pop-on = true;
+            pop = 0;
+            squash-on = false;
+            squash = 1;
+            squash-on = true;
+            squash = 0;
+            root.tick();
+        }
+    }
 
     hover-timer := Timer {
         interval: Theme.mv(300ms) + 1ms;
@@ -44,12 +115,19 @@ component ItemRow inherits Rectangle {
     changed hovering => { if (!hovering) { hover-fired = false; } }
 
     leave-timer := Timer {
-        interval: Theme.mv(200ms) + 20ms;
+        interval: fade-ms + 20ms;
         running: leaving;
         triggered => {
             self.running = false;
             root.complete(root.item.id, root.y + root.height / 2);
         }
+    }
+
+    // the short hit pause between letting go and the exit
+    hold-timer := Timer {
+        interval: Theme.mv(40ms) + 1ms;
+        running: holding;
+        triggered => { self.running = false; holding = false; fly(); }
     }
 
     fs := FocusScope {
@@ -64,16 +142,53 @@ component ItemRow inherits Rectangle {
     }
     changed focused-by-parent => { if (focused-by-parent) { fs.focus(); } }
 
+    // the fill that grows behind the item as it moves, with the check mark in it
+    if offset-x > 0: Rectangle {
+        x: 0;
+        y: 0;
+        width: offset-x;
+        height: parent.height;
+        border-radius: Theme.px(4);
+        clip: true;
+        background: root.accent.with-alpha(fill-alpha);
+        opacity: leaving ? 0 : 1;
+        animate opacity { duration: fade-ms; }
+        Path {
+            x: Theme.px(6);
+            y: (parent.height - self.height) / 2;
+            width: Theme.px(14) * check-scale;
+            height: self.width;
+            viewbox-width: 24;
+            viewbox-height: 24;
+            commands: "M 5 12 L 10 17 L 19 7";
+            stroke: #ffffff;
+            stroke-width: Theme.px(2.4);
+            stroke-line-cap: round;
+            stroke-line-join: round;
+        }
+    }
+
+    // the soft ring around the item, strongest at the threshold
+    if (axis == 1 || leaving) && progress > 0.02: Image {
+        x: offset-x - Theme.px(12);
+        y: -Theme.px(12);
+        width: parent.width + Theme.px(24);
+        height: base-h + Theme.px(24);
+        source: root.halo;
+        image-fit: fill;
+        opacity: progress * progress * (past ? 1 : 0.7) * row-opacity;
+    }
+
     body := Rectangle {
         x: offset-x;
-        y: offset-y;
-        width: parent.width;
-        height: parent.height;
+        y: offset-y + nudge-y + parent.height * 0.04 * squash;
+        width: parent.width * (1 + 0.08 * stretch);
+        height: parent.height * (1 - 0.08 * squash);
         opacity: row-opacity;
         border-radius: Theme.px(4);
-        background: (fs.has-focus || ta.has-hover) && !editing ? Theme.hover : transparent;
-        animate x { duration: axis == 0 ? Theme.mv(220ms) : 0ms; easing: ease-out; }
-        animate opacity { duration: Theme.ms(200ms); }
+        background: (fs.has-focus || ta.has-hover) && !editing && offset-x <= 0 ? Theme.hover : transparent;
+        animate x { duration: leaving ? exit-ms : (axis == 0 ? Theme.mv(220ms) : 0ms); easing: leaving ? ease-in : ease-out; }
+        animate opacity { duration: leaving ? fade-ms : Theme.ms(200ms); }
 
         VerticalLayout {
             visible: !editing;
@@ -81,7 +196,7 @@ component ItemRow inherits Rectangle {
             padding-right: Theme.px(4);
             alignment: start;
             Rectangle {
-                height: base-h;
+                height: base-h * (1 - 0.08 * squash);
                 HorizontalLayout {
                     spacing: Theme.px(4);
                     Text {
@@ -183,18 +298,29 @@ component ItemRow inherits Rectangle {
         double-clicked => { start-edit(); }
         clicked => { root.focus-me(); fs.focus(); }
         moved => {
-            if (!leaving) {
+            if (!leaving && !holding) {
                 if (axis == 0 && (absl(self.mouse-x - self.pressed-x) > Theme.px(6) || absl(self.mouse-y - self.pressed-y) > Theme.px(6))) {
                     axis = absl(self.mouse-x - self.pressed-x) > absl(self.mouse-y - self.pressed-y) ? 1 : 2;
+                    last-x = self.mouse-x;
+                    last-t = animation-tick();
+                    velocity = 0;
                 }
-                if (axis == 1) { offset-x = (self.mouse-x - self.pressed-x) * 0.8; }
+                if (axis == 1) {
+                    // one to one after a slight rubber band over the first few px
+                    offset-x = (self.mouse-x - self.pressed-x) - clamp(self.mouse-x - self.pressed-x, -Theme.px(6), Theme.px(6)) * 0.5;
+                    if (animation-tick() > last-t) {
+                        velocity = velocity * 0.5 + 0.5 * ((self.mouse-x - last-x) / 1px) / ((animation-tick() - last-t) / 1ms);
+                    }
+                    last-x = self.mouse-x;
+                    last-t = animation-tick();
+                }
                 if (axis == 2) { offset-y = self.mouse-y - self.pressed-y; }
             }
         }
         pointer-event(e) => {
-            if (e.kind == PointerEventKind.up && !leaving) {
-                if (axis == 1 && absl(offset-x) > root.width * 0.4) {
-                    finish();
+            if (e.kind == PointerEventKind.up && !leaving && !holding) {
+                if (axis == 1 && past) {
+                    holding = true;
                 } else if (axis == 2) {
                     root.reorder(root.index, clamp(root.index + round(offset-y / (base-h + Theme.px(2))), 0, root.count - 1));
                     offset-y = 0;
@@ -205,7 +331,7 @@ component ItemRow inherits Rectangle {
                     offset-y = 0;
                 }
             }
-            if (e.kind == PointerEventKind.cancel) {
+            if (e.kind == PointerEventKind.cancel && !leaving && !holding) {
                 axis = 0;
                 offset-x = 0;
                 offset-y = 0;
@@ -217,12 +343,22 @@ component ItemRow inherits Rectangle {
         return v < 0 ? -v : v;
     }
 
-    function finish() {
+    // the exit carries the release speed, with a floor so a slow drag still leaves
+    function fly() {
         if (leaving) { return; }
         leaving = true;
+        root.leave(root.y + root.height / 2);
+        exit-ms = Theme.mv(clamp(((root.width + Theme.px(16) - offset-x) / 1px) / max(velocity, 0.9) * 1ms, 120ms, 320ms));
         axis = 0;
-        offset-x = offset-x < 0 ? -root.width : root.width;
+        if (lively-exit) {
+            offset-x = root.width + Theme.px(16);
+            stretch = 1;
+        }
         row-opacity = 0;
+    }
+
+    function finish() {
+        fly();
     }
 
     function start-edit() {
@@ -282,8 +418,8 @@ export component TopicWindow inherits Window {
     no-frame: true;
     background: transparent;
     default-font-family: Theme.font;
-    width: Theme.px(248);
-    height: Theme.px(440);
+    width: Theme.px(280);
+    height: Theme.px(472);
 
     in property <string> topic-title;
     in property <color> accent: #7c5cf0;
@@ -305,17 +441,29 @@ export component TopicWindow inherits Window {
     in-out property <image> title-halo;
     in-out property <image> border-halo;
     in-out property <image> head-halo;
+    // completion reward: the item ring, the card glow and the particles
+    in-out property <image> item-halo;
+    in-out property <[Particle]> particles: [];
+    in-out property <float> flash: 0;
+    in-out property <bool> flash-on: false;
+    in-out property <int> enter-mode: 0;
+    in-out property <int> reward-gen: 0;
+    in-out property <int> enter-from: -1;
+    property <float> last-t: 0;
+    property <bool> last-on: false;
 
     callback drag-start();
     callback add(string, string);
     callback complete(int);
+    callback reward();
     callback undo();
     callback edit(int, string, string);
     callback reorder(int, int);
     callback note-changed(string);
+    callback tick();
 
     out property <length> card-height: card.height;
-    property <length> margin: Theme.px(8);
+    property <length> margin: Theme.px(24);
     property <length> pad: Theme.px(14);
     property <length> radius: Theme.px(8);
     property <int> focused-index: -1;
@@ -345,6 +493,14 @@ export component TopicWindow inherits Window {
         note-editing = true;
         note-edit.focus();
         note-edit.set-selection-offsets(note-edit.text.character-count, note-edit.text.character-count);
+    }
+
+    function flash-last() {
+        if (Theme.celebration == 0 || Theme.reduce-motion) { return; }
+        last-on = false;
+        last-t = 1;
+        last-on = true;
+        last-t = 0;
     }
 
     public function fire-burst(y: length) {
@@ -399,7 +555,22 @@ export component TopicWindow inherits Window {
             image-fit: fill;
             opacity: title-glow;
         }
+        if flash > 0: Image {
+            x: -card.x;
+            y: -card.y;
+            width: root.width;
+            height: root.height;
+            source: root.border-halo;
+            image-fit: fill;
+            opacity: flash;
+        }
 
+        // items that fly out stop at the card edge, the halos behind are not clipped
+        Rectangle {
+            width: card.width;
+            height: card.height;
+            border-radius: card.border-radius;
+            clip: true;
         content := VerticalLayout {
             x: pad;
             y: pad - Theme.px(2);
@@ -473,7 +644,12 @@ export component TopicWindow inherits Window {
                 count: root.items.length;
                 accent: root.accent;
                 focused-by-parent: root.focused-index == i;
-                complete(id, y) => { root.fire-burst(self.y + y + pad - Theme.px(2)); root.complete(id); root.focused-index = -1; keys.focus(); }
+                halo: root.item-halo;
+                enter-mode: root.enter-mode;
+                enter-from: root.enter-from;
+                tick => { root.tick(); }
+                leave(y) => { root.reward(); root.fire-burst(y + content.y); }
+                complete(id, y) => { root.complete(id); root.flash-last(); root.focused-index = -1; keys.focus(); }
                 edit(id, t, d) => { root.edit(id, t, d); }
                 reorder(from, to) => { root.reorder(from, to); }
                 focus-move(d) => { root.focused-index = clamp(i + d, 0, root.items.length - 1); }
@@ -493,13 +669,18 @@ export component TopicWindow inherits Window {
             HorizontalLayout {
                 height: Theme.px(18);
                 spacing: Theme.px(6);
-                Text {
-                    text: root.last-line;
-                    color: Theme.text-3;
-                    font-size: Theme.px(11);
-                    overflow: elide;
-                    vertical-alignment: center;
+                Rectangle {
                     horizontal-stretch: 1;
+                    Text {
+                        x: Theme.px(8) * last-t;
+                        width: parent.width;
+                        height: parent.height;
+                        text: root.last-line;
+                        color: Theme.text-3.mix(root.accent, 1 - last-t);
+                        font-size: Theme.px(11);
+                        overflow: elide;
+                        vertical-alignment: center;
+                    }
                 }
                 if root.undo-visible: Rectangle {
                     width: undo-text.preferred-width + Theme.px(10);
@@ -630,6 +811,7 @@ export component TopicWindow inherits Window {
                 }
             }
         }
+        }
 
         // a click anywhere else on the card closes the note; the pen itself still opens the editor
         if note-open: TouchArea {
@@ -709,22 +891,25 @@ export component TopicWindow inherits Window {
             }
         }
 
-        // reward burst: eight short particles from where the item left
-        for i in 8: Rectangle {
-            property <angle> a: i * 45deg + 22deg;
-            property <length> d: burst-t * Theme.px(26);
-            x: card.width / 2 + Math.cos(a) * d - self.width / 2;
-            y: burst-y + Math.sin(a) * d * 0.7 - self.height / 2;
-            width: Theme.px(5) * (1 - burst-t * 0.7);
+        // reward burst from where the item left: direction, speed, size and
+        // fall come from Rust, different every time
+        for p in root.particles: Rectangle {
+            property <angle> a: p.a * 1deg;
+            property <length> d: burst-t * Theme.px(p.v);
+            x: card.width - pad + Math.cos(a) * d - self.width / 2;
+            y: burst-y + Math.sin(a) * d + burst-t * burst-t * Theme.px(p.g) - self.height / 2;
+            width: Theme.px(p.s) * (1 - burst-t * 0.5);
             height: self.width;
             border-radius: self.width / 2;
-            background: root.accent;
-            opacity: 1 - burst-t;
-            visible: burst-t > 0 && burst-t < 1;
+            background: p.light ? root.accent.mix(#ffffff, 0.45) : root.accent;
+            opacity: 1 - burst-t * burst-t;
+            visible: burst-t > 0 && burst-t < 1 && !Theme.reduce-motion;
         }
     }
 
-    animate burst-t { duration: bursting ? Theme.ms(360ms) : 0ms; easing: ease-out; }
+    animate burst-t { duration: bursting ? Theme.ms(500ms) : 0ms; easing: ease-out; }
+    animate flash { duration: flash-on ? Theme.ms(400ms) : 0ms; easing: ease-out; }
+    animate last-t { duration: last-on ? Theme.ms(500ms) : 0ms; easing: ease-out; }
     animate trace { duration: dimming ? 0ms : Theme.mv(550ms); easing: ease-in-out; }
     animate glow { duration: dimming ? Theme.ms(600ms) : Theme.ms(120ms); easing: dimming ? ease-out : ease-in-out; }
     animate title-glow { duration: dimming ? Theme.ms(600ms) : Theme.ms(200ms); easing: dimming ? ease-out : ease-in-out; }

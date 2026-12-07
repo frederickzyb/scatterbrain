@@ -5,6 +5,7 @@ mod glow;
 mod intro;
 mod platform;
 mod snap;
+mod sound;
 mod text;
 mod tray;
 mod update;
@@ -49,9 +50,11 @@ pub fn trace(line: impl FnOnce() -> String) {
     }
 }
 
-pub const CARD_W: i32 = 248;
-pub const CARD_H: i32 = 216;
+pub const CARD_W: i32 = 280;
+pub const CARD_H: i32 = 248;
 pub const GAP: i32 = 8;
+/// Transparent margin around the visible card, in logical px; topic.slint uses the same number.
+pub const MARGIN: i32 = 24;
 
 struct Drag {
     hwnd: HWND,
@@ -86,6 +89,11 @@ struct App {
     dark: bool,
     import_candidate: Option<Data>,
     intro_playing: bool,
+    combo: u32,
+    combo_at: Instant,
+    /// Counts rewards so a halo release only runs for the latest one.
+    reward_gen: u64,
+    rng: u64,
 }
 
 type Shared = Rc<RefCell<App>>;
@@ -102,6 +110,21 @@ impl App {
     fn card_size(&self) -> (i32, i32) {
         let s = self.scale();
         ((CARD_W as f32 * s) as i32, (CARD_H as f32 * s) as i32)
+    }
+
+    /// The visible card inside the window: inset from the window edge, width, height.
+    fn card_box(&self) -> (i32, i32, i32) {
+        let (w, h) = self.card_size();
+        let i = (MARGIN as f32 * self.scale()) as i32;
+        (i, w - 2 * i, h - 2 * i)
+    }
+
+    // xorshift, plenty for particle variation
+    fn rand(&mut self) -> f32 {
+        self.rng ^= self.rng << 13;
+        self.rng ^= self.rng >> 7;
+        self.rng ^= self.rng << 17;
+        (self.rng >> 40) as f32 / (1u64 << 24) as f32
     }
 
     fn topic_of_hwnd(&self, hwnd: HWND) -> Option<u64> {
@@ -141,6 +164,11 @@ impl App {
         theme.set_scale(s.scale as f32 / 100.0);
         theme.set_speed(s.speed);
         theme.set_reduce_motion(s.reduce_motion || !win::system_animations_enabled());
+        theme.set_celebration(match s.celebration {
+            sb::Celebration::Minimal => 0,
+            sb::Celebration::Normal => 1,
+            sb::Celebration::Lively => 2,
+        });
         theme.set_font(
             match s.font {
                 sb::Font::Segoe => "Segoe UI Variable Text",
@@ -222,6 +250,7 @@ impl App {
             .collect();
         w.set_items(ModelRc::new(VecModel::from(items)));
         w.set_note(t.note.as_str().into());
+        glow::item_ring(w, (CARD_W - 2 * MARGIN - 28) as usize, 24);
         self.bind_last(id);
     }
 
@@ -326,6 +355,13 @@ impl App {
         s.set_lock(st.lock_positions);
         s.set_speed(st.speed);
         s.set_reduce(st.reduce_motion);
+        s.set_celebration_index(match st.celebration {
+            sb::Celebration::Minimal => 0,
+            sb::Celebration::Normal => 1,
+            sb::Celebration::Lively => 2,
+        });
+        s.set_sound(st.sound);
+        s.set_volume(st.volume as f32);
         s.set_autostart(st.autostart);
         s.set_hotkey(st.hotkey.as_str().into());
         s.set_hotkey_status(self.hotkey_status.as_str().into());
@@ -402,11 +438,105 @@ impl App {
                 index,
             });
             self.save();
+            self.enter(topic, 1, index);
             self.bind_topic(topic);
             self.bind_week();
             if let Some(w) = self.windows.get(&topic) {
                 w.set_undo_visible(true);
             }
+        }
+    }
+
+    // How the rows appear after the next rebind: 1 slides the rows from
+    // `index` up, 2 slides the row at `index` in from the right.
+    fn enter(&self, topic: u64, mode: i32, index: usize) {
+        if let Some(w) = self.windows.get(&topic) {
+            w.set_enter_from(index as i32);
+            w.set_enter_mode(mode);
+            let weak = w.as_weak();
+            Timer::single_shot(Duration::from_millis(100), move || {
+                if let Some(w) = weak.upgrade() {
+                    w.set_enter_mode(0);
+                }
+            });
+        }
+    }
+
+    /// The reward for a completed step: sound, particles and a card glow,
+    /// scaled by the celebration level and by completions in quick succession.
+    fn celebrate(&mut self, topic: u64, cleared: bool) {
+        let now = Instant::now();
+        self.combo = if now.duration_since(self.combo_at) < Duration::from_secs(180) {
+            (self.combo + 1).min(5)
+        } else {
+            1
+        };
+        self.combo_at = now;
+        let s = self.data.settings.clone();
+        let combo = (self.combo - 1) as f32;
+        let lively = s.celebration == sb::Celebration::Lively;
+        if s.sound {
+            let kind = if cleared {
+                sound::Sound::Clear
+            } else {
+                sound::Sound::Pop
+            };
+            let pitch = 1.0 + combo * 0.02 + (self.rand() - 0.5) * 0.06;
+            sound::play(kind, pitch, s.volume as f32 / 100.0);
+        }
+        let motion = s.celebration != sb::Celebration::Minimal
+            && !s.reduce_motion
+            && win::system_animations_enabled();
+        if !self.windows.contains_key(&topic) {
+            return;
+        }
+        if !motion {
+            self.windows[&topic]
+                .set_particles(ModelRc::new(VecModel::from(Vec::<Particle>::new())));
+            return;
+        }
+        let n = (if cleared { 18 } else { 8 }) + self.combo as usize + (if lively { 3 } else { 0 });
+        let sparks = 1 + (self.rand() > 0.5) as usize;
+        let mut ps = Vec::with_capacity(n);
+        for i in 0..n {
+            let (a, b, c, d) = (self.rand(), self.rand(), self.rand(), self.rand());
+            ps.push(Particle {
+                a: -150.0 + a * 120.0,
+                v: 18.0 + b * 26.0,
+                s: 2.0 + c * 3.0,
+                g: 4.0 + d * 8.0,
+                light: i < sparks,
+            });
+        }
+        self.reward_gen += 1;
+        let generation = self.reward_gen;
+        let w = &self.windows[&topic];
+        w.set_particles(ModelRc::new(VecModel::from(ps)));
+        w.set_reward_gen(generation as i32);
+        let strength = (0.45 + combo * 0.06 + if lively { 0.12 } else { 0.0 }).min(0.9);
+        let weak = w.as_weak();
+        if cleared {
+            let mut t = self.timing();
+            t.speed *= 1.6;
+            intro::light_up(vec![weak], t, || {});
+        } else {
+            glow::prepare(w, glow::BORDER, move || {
+                let Some(w) = weak.upgrade() else {
+                    return;
+                };
+                w.set_flash_on(false);
+                w.set_flash(strength);
+                w.set_flash_on(true);
+                w.set_flash(0.0);
+                let weak = w.as_weak();
+                Timer::single_shot(Duration::from_millis(600), move || {
+                    if let Some(w) = weak.upgrade() {
+                        if w.get_reward_gen() == generation as i32 {
+                            glow::release(&w);
+                        }
+                    }
+                });
+            });
         }
     }
 
@@ -416,6 +546,7 @@ impl App {
         };
         if self.data.undo_complete(u.topic, u.done, u.index).is_ok() {
             self.save();
+            self.enter(u.topic, 2, u.index);
             self.bind_topic(u.topic);
             self.bind_week();
         }
@@ -533,25 +664,26 @@ fn ensure_window(app: &Shared, id: u64, shown: bool) {
 /// Make the open windows match the active topics: new ones appear, archived
 /// ones hide, positions are fixed up for the current monitors.
 fn sync_windows(app: &Shared) {
-    let (active, areas, (cw, ch)) = {
+    let (active, areas, (ins, cw, ch)) = {
         let a = app.borrow();
         (
             a.data.active_topics().map(|t| t.id).collect::<Vec<_>>(),
             win::work_areas(),
-            a.card_size(),
+            a.card_box(),
         )
     };
     {
         let mut a = app.borrow_mut();
+        // placement works on the visible cards, positions are window corners
         let taken: Vec<win::Rect> = a
             .data
             .active_topics()
             .filter_map(|t| t.position)
             .map(|p| win::Rect {
-                left: p.x,
-                top: p.y,
-                right: p.x + cw,
-                bottom: p.y + ch,
+                left: p.x + ins,
+                top: p.y + ins,
+                right: p.x + ins + cw,
+                bottom: p.y + ins + ch,
             })
             .collect();
         let mut slots =
@@ -560,7 +692,7 @@ fn sync_windows(app: &Shared) {
         for id in &active {
             let t = a.data.topic_mut(*id).unwrap();
             let pos = match t.position {
-                Some(p) => snap::keep_visible(p.x, p.y, cw, ch, &areas),
+                Some(p) => snap::keep_visible(p.x + ins, p.y + ins, cw, ch, &areas),
                 None => slots
                     .by_ref()
                     .find(|(x, y)| {
@@ -574,7 +706,10 @@ fn sync_windows(app: &Shared) {
                     })
                     .unwrap_or((areas[0].left, areas[0].top)),
             };
-            t.position = Some(Position { x: pos.0, y: pos.1 });
+            t.position = Some(Position {
+                x: pos.0 - ins,
+                y: pos.1 - ins,
+            });
         }
     }
     for id in &active {
@@ -625,7 +760,22 @@ fn wire_topic(app: &Shared, id: u64, w: &TopicWindow) {
     });
 
     let a = app.clone();
+    w.on_reward(move || {
+        let mut app = a.borrow_mut();
+        let cleared = app.data.topic(id).is_ok_and(|t| t.items.len() == 1);
+        app.celebrate(id, cleared);
+    });
+    let a = app.clone();
     w.on_undo(move || a.borrow_mut().undo());
+
+    let a = app.clone();
+    w.on_tick(move || {
+        let app = a.borrow();
+        let s = &app.data.settings;
+        if s.sound {
+            sound::play(sound::Sound::Tick, 1.0, s.volume as f32 / 100.0);
+        }
+    });
 
     let a = app.clone();
     w.on_edit(move |item, t, d| {
@@ -848,6 +998,25 @@ fn wire_settings(app: &Shared, s: &SettingsWindow) {
     let a = app.clone();
     s.on_set_reduce(move |on| {
         a.borrow_mut().data.settings.reduce_motion = on;
+        after_settings_change(&a);
+    });
+    let a = app.clone();
+    s.on_set_celebration(move |i| {
+        a.borrow_mut().data.settings.celebration = match i {
+            0 => sb::Celebration::Minimal,
+            2 => sb::Celebration::Lively,
+            _ => sb::Celebration::Normal,
+        };
+        after_settings_change(&a);
+    });
+    let a = app.clone();
+    s.on_set_sound(move |on| {
+        a.borrow_mut().data.settings.sound = on;
+        after_settings_change(&a);
+    });
+    let a = app.clone();
+    s.on_set_volume(move |v| {
+        a.borrow_mut().data.settings.volume = v.round().clamp(0.0, 100.0) as u8;
         after_settings_change(&a);
     });
     let a = app.clone();
@@ -1115,7 +1284,7 @@ fn handle_event(app: &Shared, ev: AppEvent) {
                 return;
             };
             let r = ad.outer_rect();
-            let (cw, ch) = a.card_size();
+            let (ins, cw, ch) = a.card_box();
             let nx = d.origin.0 + (x - d.cursor.0);
             let ny = d.origin.1 + (y - d.cursor.1);
             let areas = win::work_areas();
@@ -1132,16 +1301,16 @@ fn handle_event(app: &Shared, ev: AppEvent) {
                 .map(|o| {
                     let r = o.outer_rect();
                     win::Rect {
-                        left: r.left,
-                        top: r.top,
-                        right: r.left + cw,
-                        bottom: r.top + ch,
+                        left: r.left + ins,
+                        top: r.top + ins,
+                        right: r.left + ins + cw,
+                        bottom: r.top + ins + ch,
                     }
                 })
                 .collect();
-            let (sx, sy) = snap::snap(nx, ny, cw, ch, &area, &others);
+            let (sx, sy) = snap::snap(nx + ins, ny + ins, cw, ch, &area, &others);
             trace(|| format!("pointer-move {hwnd:?} {x},{y} -> {nx},{ny} snap {sx},{sy}"));
-            ad.move_to(sx, sy);
+            ad.move_to(sx - ins, sy - ins);
         }
         AppEvent::PointerUp(hwnd) => {
             let mut a = app.borrow_mut();
@@ -1259,6 +1428,14 @@ fn main() {
         dark,
         import_candidate: None,
         intro_playing: false,
+        combo: 0,
+        combo_at: Instant::now(),
+        reward_gen: 0,
+        rng: std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|d| d.as_nanos() as u64)
+            .unwrap_or(1)
+            | 1,
     }));
 
     if first_run {
@@ -1278,12 +1455,12 @@ fn main() {
 
     // windows are created with shown = false and faded in by the intro
     {
-        let (active, areas, (cw, ch)) = {
+        let (active, areas, (ins, cw, ch)) = {
             let a = app.borrow();
             (
                 a.data.active_topics().map(|t| t.id).collect::<Vec<_>>(),
                 win::work_areas(),
-                a.card_size(),
+                a.card_box(),
             )
         };
         let defaults = snap::first_run_positions(&areas[0], active.len(), cw, ch, GAP);
@@ -1292,12 +1469,15 @@ fn main() {
             let t = a.data.topic_mut(*id).unwrap();
             t.position = Some(match t.position {
                 Some(p) => {
-                    let (x, y) = snap::keep_visible(p.x, p.y, cw, ch, &areas);
-                    Position { x, y }
+                    let (x, y) = snap::keep_visible(p.x + ins, p.y + ins, cw, ch, &areas);
+                    Position {
+                        x: x - ins,
+                        y: y - ins,
+                    }
                 }
                 None => Position {
-                    x: defaults[i].0,
-                    y: defaults[i].1,
+                    x: defaults[i].0 - ins,
+                    y: defaults[i].1 - ins,
                 },
             });
         }

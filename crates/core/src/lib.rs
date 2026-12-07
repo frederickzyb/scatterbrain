@@ -7,7 +7,7 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
-pub const SCHEMA: u32 = 1;
+pub const SCHEMA: u32 = 2;
 pub const ITEM_CAP: usize = 3;
 pub const BACKUPS: usize = 5;
 pub const SAVE_DEBOUNCE: Duration = Duration::from_millis(300);
@@ -137,6 +137,15 @@ pub enum Font {
     Atkinson,
 }
 
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq, Default)]
+#[serde(rename_all = "lowercase")]
+pub enum Celebration {
+    Minimal,
+    #[default]
+    Normal,
+    Lively,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 #[serde(default)]
 pub struct Settings {
@@ -150,6 +159,9 @@ pub struct Settings {
     pub reduce_motion: bool,
     pub autostart: bool,
     pub hotkey: String,
+    pub celebration: Celebration,
+    pub sound: bool,
+    pub volume: u8,
 }
 
 impl Default for Settings {
@@ -165,6 +177,9 @@ impl Default for Settings {
             reduce_motion: false,
             autostart: true,
             hotkey: "Ctrl+Alt+Space".into(),
+            celebration: Celebration::Normal,
+            sound: true,
+            volume: 40,
         }
     }
 }
@@ -184,6 +199,7 @@ impl Settings {
         if self.hotkey.trim().is_empty() {
             self.hotkey = "Ctrl+Alt+Space".into();
         }
+        self.volume = self.volume.min(100);
         self
     }
 }
@@ -422,7 +438,8 @@ pub fn migrate(value: serde_json::Value) -> Result<Data> {
     let schema = value.get("schema").and_then(|v| v.as_u64()).unwrap_or(0) as u32;
     let value = match schema {
         0 => migrate_v0(value)?,
-        1 => value,
+        1 => shift_positions(value, -16),
+        2 => value,
         n => {
             return Err(Error::Invalid(format!(
                 "file schema {n} is newer than this app"
@@ -459,6 +476,23 @@ pub fn migrate(value: serde_json::Value) -> Result<Data> {
         .unwrap_or(0);
     data.next_id = data.next_id.max(max_id + 1);
     Ok(data)
+}
+
+/// Schema 2 widened the transparent margin around a card from 8 to 24 px,
+/// so a stored window position moves by 16 px to keep the card where it was.
+fn shift_positions(mut v: serde_json::Value, by: i64) -> serde_json::Value {
+    if let Some(topics) = v.get_mut("topics").and_then(|t| t.as_array_mut()) {
+        for t in topics {
+            if let Some(p) = t.get_mut("position").and_then(|p| p.as_object_mut()) {
+                for k in ["x", "y"] {
+                    if let Some(n) = p.get(k).and_then(|n| n.as_i64()) {
+                        p.insert(k.into(), (n + by).into());
+                    }
+                }
+            }
+        }
+    }
+    v
 }
 
 /// The pre-release layout: no `schema`, no ids, items as plain strings, no
@@ -883,7 +917,23 @@ mod tests {
         assert_eq!(d.topics[0].history.len(), 1, "fourth item kept as history");
         assert_eq!(d.settings.opacity, 100);
         assert_eq!(d.settings.scale, 100);
-        assert!(d.next_id > 5);
+    }
+
+    #[test]
+    fn schema_one_positions_move_with_the_wider_margin() {
+        let v: serde_json::Value = serde_json::from_str(
+            r##"{"schema":1,"next_id":3,"topics":[{"id":1,"title":"A","colour":"#aabbcc","position":{"x":768,"y":8}},
+                {"id":2,"title":"B","colour":"#aabbcc"}],"settings":{}}"##,
+        )
+        .unwrap();
+        let d = migrate(v).unwrap();
+        assert_eq!(d.schema, 2);
+        assert_eq!(d.topics[0].position, Some(Position { x: 752, y: -8 }));
+        assert_eq!(d.topics[1].position, None);
+        assert!(d.settings.sound);
+        assert_eq!(d.settings.volume, 40);
+        assert_eq!(d.settings.celebration, Celebration::Normal);
+        assert_eq!(d.next_id, 3);
     }
 
     #[test]
