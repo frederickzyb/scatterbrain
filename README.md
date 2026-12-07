@@ -16,7 +16,7 @@ Open Settings from the tray icon, go to About and click Check for updates. Or do
 
 Type a step into a card and press Enter. A card holds three steps, no more.
 Hover a step to read its detail. Add a detail with Shift+Enter or the plus.
-Swipe a step to the right to finish it. Undo appears for a few seconds. The sound and the finishing effects can be turned down or off under Behaviour in Settings.
+Swipe a step left or right to finish it, and a glockenspiel note plays. Undo appears for a few seconds. The sound and the finishing effects can be turned down or off under Behaviour in Settings.
 Click the pen in a card's corner for a free note. Hover the pen to read it.
 Right click the tray icon for settings, more cards, and what you finished this week.
 

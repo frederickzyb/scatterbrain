@@ -252,12 +252,13 @@ DragFrames ($L + 30) (ItemY 0) ($R - 20) (ItemY 0) 4 8 "sw-05-flick"
 Pause 1500; Shot "sw-06-list-empty-after-clear"
 Click $cx (EntryY 0); foreach ($text in "Water the plants", "Call the bank", "Fix the bike") { Keys "$text{ENTER}"; Pause 200 }
 Shot "sw-07-three-added"
-DragFrames ($L + 30) (ItemY 0) ($R - 20) (ItemY 0) 10 12 "sw-08-combo3"
+# the third one leaves to the left
+DragFrames ($R - 30) (ItemY 0) ($L + 20) (ItemY 0) 10 12 "sw-08-combo3-left"
 DragFrames ($L + 30) (ItemY 0) ($R - 20) (ItemY 0) 10 12 "sw-09-combo4"
 DragFrames ($L + 30) (ItemY 0) ($R - 20) (ItemY 0) 10 12 "sw-10-combo5-and-clear"
 Pause 1500
 Click $cx (EntryY 0); Keys "Reply to the landlord by Friday{ENTER}"; Pause 200; Keys "Book the dentist"; Keys "+{ENTER}"; Keys "ask about a Tuesday slot{ENTER}"; Pause 400; Shot "sw-11-two-steps-again"
-foreach ($n in "sw-04-slow-drag1", "sw-04-slow-drag2", "sw-04-slow-after60", "sw-04-slow-after150", "sw-05-flick-after60", "sw-05-flick-after150", "sw-05-flick-after300", "sw-10-combo5-and-clear-after150", "sw-10-combo5-and-clear-after300") {
+foreach ($n in "sw-08-combo3-left-drag1", "sw-08-combo3-left-drag2", "sw-08-combo3-left-after60", "sw-08-combo3-left-after150", "sw-04-slow-drag1", "sw-04-slow-drag2", "sw-04-slow-after60", "sw-04-slow-after150", "sw-05-flick-after60", "sw-05-flick-after150", "sw-05-flick-after300", "sw-10-combo5-and-clear-after150", "sw-10-combo5-and-clear-after300") {
   Zoom $n ($L - 30) ($T + 40) 300 110
 }
 # everything must be back at rest: measure again after the celebrations

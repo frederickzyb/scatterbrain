@@ -91,6 +91,8 @@ struct App {
     intro_playing: bool,
     combo: u32,
     combo_at: Instant,
+    streak: u32,
+    note: usize,
     /// Counts rewards so a halo release only runs for the latest one.
     reward_gen: u64,
     rng: u64,
@@ -475,14 +477,23 @@ impl App {
         let s = self.data.settings.clone();
         let combo = (self.combo - 1) as f32;
         let lively = s.celebration == sb::Celebration::Lively;
+        // one chord tone per completion, rising; a run of five or a cleared card rings the chord
+        self.streak = if self.combo == 1 { 1 } else { self.streak + 1 };
+        let chord = cleared || self.streak == 5;
+        if chord {
+            self.streak = 0;
+            self.combo = 0;
+        }
         if s.sound {
-            let kind = if cleared {
-                sound::Sound::Clear
+            let volume = s.volume as f32 / 100.0;
+            if chord {
+                sound::chord(volume);
             } else {
-                sound::Sound::Pop
-            };
-            let pitch = 1.0 + combo * 0.02 + (self.rand() - 0.5) * 0.06;
-            sound::play(kind, pitch, s.volume as f32 / 100.0);
+                sound::note(self.note, volume);
+            }
+        }
+        if !chord {
+            self.note += 1;
         }
         let motion = s.celebration != sb::Celebration::Minimal
             && !s.reduce_motion
@@ -767,15 +778,6 @@ fn wire_topic(app: &Shared, id: u64, w: &TopicWindow) {
     });
     let a = app.clone();
     w.on_undo(move || a.borrow_mut().undo());
-
-    let a = app.clone();
-    w.on_tick(move || {
-        let app = a.borrow();
-        let s = &app.data.settings;
-        if s.sound {
-            sound::play(sound::Sound::Tick, 1.0, s.volume as f32 / 100.0);
-        }
-    });
 
     let a = app.clone();
     w.on_edit(move |item, t, d| {
@@ -1430,6 +1432,8 @@ fn main() {
         intro_playing: false,
         combo: 0,
         combo_at: Instant::now(),
+        streak: 0,
+        note: 0,
         reward_gen: 0,
         rng: std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)
