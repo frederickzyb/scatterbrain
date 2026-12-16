@@ -89,11 +89,26 @@ pub fn make_room(slots: &[Rect], heights: &[i32], areas: &[Rect], gap: i32) -> V
     let mut tops: Vec<i32> = slots.iter().map(|s| s.top).collect();
     let mut order: Vec<usize> = (0..slots.len()).collect();
     order.sort_by_key(|&i| slots[i].top);
-    let screen = |s: &Rect| areas.iter().position(|a| a.intersects(s));
-    // the space to keep between `a` and a card below it in the same column
+    // the monitor a slot is mostly on
+    let screen = |s: &Rect| {
+        let shared = |a: &Rect| {
+            let w = s.right.min(a.right) - s.left.max(a.left);
+            let h = s.bottom.min(a.bottom) - s.top.max(a.top);
+            w.max(0) * h.max(0)
+        };
+        (0..areas.len())
+            .filter(|&n| shared(&areas[n]) > 0)
+            .max_by_key(|&n| shared(&areas[n]))
+    };
+    // the space to keep between `a` and a card below it in the same column. A
+    // short card fills only 168 of the 200 px of its slot, so slots may overlap
+    // a little, and that stays as it is
     let between = |a: usize, b: usize| {
         let (a, b) = (&slots[a], &slots[b]);
-        (a.left < b.right && b.left < a.right && a.bottom <= b.top && screen(a) == screen(b))
+        (a.left < b.right
+            && b.left < a.right
+            && a.top + a.height() * 168 / 200 <= b.top
+            && screen(a) == screen(b))
             .then(|| gap.min(b.top - a.bottom))
     };
     for (n, &j) in order.iter().enumerate() {
@@ -150,6 +165,26 @@ mod tests {
         c[1].left = 600;
         c[1].right = 848;
         assert_eq!(make_room(&c, &[240, 200, 200], &[AREA], 8), [8, 216, 100]);
+    }
+
+    #[test]
+    fn closely_placed_cards_make_room_too() {
+        let c = column(&[8, 188]);
+        assert_eq!(make_room(&c, &[200, 200], &[AREA], 8), [8, 188]);
+        assert_eq!(make_room(&c, &[260, 200], &[AREA], 8), [8, 248]);
+    }
+
+    #[test]
+    fn a_card_hanging_over_to_the_next_monitor_still_counts() {
+        let left = Rect {
+            left: -1920,
+            right: 0,
+            ..AREA
+        };
+        let mut c = column(&[100, 308]);
+        c[0].left = -5;
+        c[0].right = 243;
+        assert_eq!(make_room(&c, &[261, 200], &[left, AREA], 8), [100, 369]);
     }
 
     #[test]

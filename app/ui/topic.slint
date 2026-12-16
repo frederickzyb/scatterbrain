@@ -151,6 +151,8 @@ component ItemRow inherits Rectangle {
     property <bool> leaving: false;
     property <float> row-opacity: 1;
     property <int> edit-days;
+    property <bool> refused: false;
+    changed edit-days => { refused = false; }
 
     // swipe progress up to the threshold, the click past it, and the exit
     property <length> threshold: root.width * 0.4;
@@ -405,6 +407,11 @@ component ItemRow inherits Rectangle {
                 accepted => { save-edit(); }
                 cancelled => { cancel-edit(); }
             }
+            if editing && refused: Text {
+                text: "Finish one first, the card is full";
+                color: Theme.text-2;
+                font-size: Theme.px(11);
+            }
         }
     }
 
@@ -484,6 +491,7 @@ component ItemRow inherits Rectangle {
         edit-text.text = root.item.text;
         edit-detail.text = root.item.detail;
         edit-days = root.item.repeat;
+        refused = false;
         editing = true;
         edit-text.focus();
         edit-text.set-selection-offsets(0, edit-text.text.character-count);
@@ -498,6 +506,7 @@ component ItemRow inherits Rectangle {
         // refused, with the editor left open, when a full card has no room for
         // the step without its repeat
         if (edit-text.text != "" && !root.edit(root.item.id, edit-text.text, edit-detail.text, edit-days)) {
+            refused = true;
             return;
         }
         editing = false;

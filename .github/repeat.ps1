@@ -78,6 +78,12 @@ try {
   $cards = [W]::Cards()
   if ($cards[1].T + 24 -lt $T + 117 + 24 * 7) { throw "the grown card covers the one below" }
 
+  # ---- a repeat cannot be cleared while the card is full ----
+  Click $cx (RowY 0); Keys "{ENTER}"; Pause 300
+  Keys "{TAB}"; Keys "{TAB}"; Keys "d"; Keys "{ENTER}"; Pause 300; Shot "05b-refused"
+  Expect "the repeat that was not cleared" 127 (Work).items[0].repeat
+  Keys "{ESC}"; Pause 300
+
   # ---- finish three of the four; Stretch stays undone. Listed: Stretch, bins, review, plants ----
   1..3 | ForEach-Object { Finish 1 }
   $w = Work

@@ -926,15 +926,12 @@ fn wire_topic(app: &Shared, id: u64, w: &TopicWindow) {
     let a = app.clone();
     w.on_edit(move |item, t, d, repeat| {
         let mut app = a.borrow_mut();
-        let saved = app
-            .data
-            .edit_item(id, item as u64, &t, &d, repeat as u8)
-            .is_ok();
-        if saved {
+        let edited = app.data.edit_item(id, item as u64, &t, &d, repeat as u8);
+        if edited.is_ok() {
             app.save();
             app.bind_topic(id);
         }
-        saved
+        !matches!(edited, Err(sb::Error::TopicFull))
     });
 
     let a = app.clone();
