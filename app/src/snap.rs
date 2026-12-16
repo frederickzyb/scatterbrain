@@ -81,9 +81,85 @@ pub fn keep_visible(x: i32, y: i32, w: i32, h: i32, areas: &[Rect]) -> (i32, i32
     )
 }
 
+/// Cards that list more than three steps are taller than their slot. Given
+/// the slots and the real heights, return where each card's top goes so that
+/// cards that did not overlap before still do not: the ones below move down,
+/// and a column that would leave the screen moves up as far as it can.
+pub fn make_room(slots: &[Rect], heights: &[i32], areas: &[Rect], gap: i32) -> Vec<i32> {
+    let mut tops: Vec<i32> = slots.iter().map(|s| s.top).collect();
+    let mut order: Vec<usize> = (0..slots.len()).collect();
+    order.sort_by_key(|&i| slots[i].top);
+    // the space to keep between `a` and a card below it in the same column
+    let between = |a: usize, b: usize| {
+        let (a, b) = (&slots[a], &slots[b]);
+        (a.left < b.right && b.left < a.right && a.bottom <= b.top)
+            .then(|| gap.min(b.top - a.bottom))
+    };
+    for (n, &j) in order.iter().enumerate() {
+        for &i in &order[..n] {
+            if let Some(space) = between(i, j) {
+                tops[j] = tops[j].max(tops[i] + heights[i] + space);
+            }
+        }
+    }
+    for (n, &i) in order.iter().enumerate().rev() {
+        let area = areas.iter().find(|a| a.intersects(&slots[i]));
+        let mut limit = area
+            .filter(|a| slots[i].bottom <= a.bottom)
+            .map_or(i32::MAX, |a| a.bottom);
+        for &j in &order[n + 1..] {
+            if let Some(space) = between(i, j) {
+                limit = limit.min(tops[j] - space);
+            }
+        }
+        if tops[i] > limit - heights[i] {
+            // never above the screen, then the cards overlap at the top instead
+            let highest = area.map_or(i32::MIN, |a| a.top.min(slots[i].top));
+            tops[i] = (limit - heights[i]).max(highest);
+        }
+    }
+    tops
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn column(tops: &[i32]) -> Vec<Rect> {
+        let slot = |&top: &i32| Rect {
+            left: 100,
+            top,
+            right: 348,
+            bottom: top + 200,
+        };
+        tops.iter().map(slot).collect()
+    }
+
+    #[test]
+    fn cards_keep_their_slots_until_one_grows() {
+        let c = column(&[8, 216, 424]);
+        assert_eq!(make_room(&c, &[200; 3], &[AREA], 8), [8, 216, 424]);
+        assert_eq!(
+            make_room(&c, &[240, 200, 200], &[AREA], 8),
+            [8, 256, 464],
+            "the cards below move down"
+        );
+        // a card in another column and one placed on top of the grown one stay
+        let mut c = column(&[8, 216, 100]);
+        c[1].left = 600;
+        c[1].right = 848;
+        assert_eq!(make_room(&c, &[240, 200, 200], &[AREA], 8), [8, 216, 100]);
+    }
+
+    #[test]
+    fn a_full_column_moves_up() {
+        let c = column(&[40, 416, 624, 832]);
+        // the last card would end at 1080, 40 below the work area
+        assert_eq!(
+            make_room(&c, &[200, 200, 200, 248], &[AREA], 8),
+            [40, 376, 584, 792]
+        );
+    }
 
     const AREA: Rect = Rect {
         left: 0,

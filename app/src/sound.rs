@@ -4,9 +4,13 @@
 //! synthesised in memory and each sound gets its own waveOut stream, so a new
 //! note never cuts off one that is still ringing. Nothing runs between plays.
 
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::Mutex;
+use std::time::{Duration, Instant};
 use windows_sys::Win32::Media::Audio::{
     waveOutClose, waveOutOpen, waveOutPrepareHeader, waveOutReset, waveOutUnprepareHeader,
     waveOutWrite, HWAVEOUT, WAVEFORMATEX, WAVEHDR, WAVERR_STILLPLAYING, WAVE_MAPPER,
+    WHDR_BEGINLOOP, WHDR_ENDLOOP,
 };
 
 const RATE: u32 = 44_100;
@@ -57,11 +61,17 @@ pub fn chord(tones: &[f32], volume: f32) {
     play(strikes, volume);
 }
 
-// Synthesis takes a few ms for a chord, so it runs on a short-lived thread
-// that sleeps while the sound plays and closes its stream afterwards.
-fn play(strikes: Vec<(f32, f32)>, volume: f32) {
-    std::thread::spawn(move || {
-        let mut samples = render(&strikes, volume);
+/// One waveOut stream; dropping it stops the sound and closes the device.
+struct Stream {
+    out: HWAVEOUT,
+    samples: Vec<i16>,
+    header: Box<WAVEHDR>,
+}
+
+const HEADER_SIZE: u32 = std::mem::size_of::<WAVEHDR>() as u32;
+
+impl Stream {
+    fn open() -> Option<Stream> {
         let format = WAVEFORMATEX {
             wFormatTag: 1, // PCM
             nChannels: 1,
@@ -71,39 +81,107 @@ fn play(strikes: Vec<(f32, f32)>, volume: f32) {
             wBitsPerSample: 16,
             cbSize: 0,
         };
-        let mut header = WAVEHDR {
-            lpData: samples.as_mut_ptr() as *mut u8,
-            dwBufferLength: (samples.len() * 2) as u32,
-            dwBytesRecorded: 0,
-            dwUser: 0,
-            dwFlags: 0,
-            dwLoops: 0,
-            lpNext: std::ptr::null_mut(),
-            reserved: 0,
-        };
-        let size = std::mem::size_of::<WAVEHDR>() as u32;
         let mut out: HWAVEOUT = std::ptr::null_mut();
+        let ok = unsafe { waveOutOpen(&mut out, WAVE_MAPPER, &format, 0, 0, 0) == 0 };
+        ok.then(|| Stream {
+            out,
+            samples: Vec::new(),
+            header: Box::new(unsafe { std::mem::zeroed() }),
+        })
+    }
+
+    fn start(&mut self, samples: Vec<i16>, loops: u32) {
+        self.samples = samples;
+        self.header.lpData = self.samples.as_mut_ptr() as *mut u8;
+        self.header.dwBufferLength = (self.samples.len() * 2) as u32;
         unsafe {
-            if waveOutOpen(&mut out, WAVE_MAPPER, &format, 0, 0, 0) != 0 {
-                return;
-            }
-            if waveOutPrepareHeader(out, &mut header, size) == 0 {
-                if waveOutWrite(out, &mut header, size) == 0 {
-                    let secs = samples.len() as f32 / RATE as f32;
-                    std::thread::sleep(std::time::Duration::from_secs_f32(secs + 0.1));
+            if waveOutPrepareHeader(self.out, &mut *self.header, HEADER_SIZE) == 0 {
+                if loops > 1 {
+                    self.header.dwFlags |= WHDR_BEGINLOOP | WHDR_ENDLOOP;
+                    self.header.dwLoops = loops;
                 }
-                // the device may lag the clock a little; give it up to a second more,
-                // then stop it, so the buffer is never freed while still being read
-                for _ in 0..20 {
-                    if waveOutUnprepareHeader(out, &mut header, size) != WAVERR_STILLPLAYING {
-                        break;
-                    }
-                    std::thread::sleep(std::time::Duration::from_millis(50));
-                }
-                waveOutReset(out);
-                waveOutUnprepareHeader(out, &mut header, size);
+                waveOutWrite(self.out, &mut *self.header, HEADER_SIZE);
             }
-            waveOutClose(out);
+        }
+    }
+
+    // sleeps while the sound plays; the device may lag the clock a little, so it
+    // gets up to a second more
+    fn finish(&mut self) {
+        let secs = self.samples.len() as f32 / RATE as f32;
+        std::thread::sleep(Duration::from_secs_f32(secs + 0.1));
+        for _ in 0..20 {
+            let r = unsafe { waveOutUnprepareHeader(self.out, &mut *self.header, HEADER_SIZE) };
+            if r != WAVERR_STILLPLAYING {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(50));
+        }
+    }
+}
+
+impl Drop for Stream {
+    fn drop(&mut self) {
+        // reset first, so the buffer is never freed while still being read
+        unsafe {
+            waveOutReset(self.out);
+            waveOutUnprepareHeader(self.out, &mut *self.header, HEADER_SIZE);
+            waveOutClose(self.out);
+        }
+    }
+}
+
+static AWAKE_UNTIL: Mutex<Option<Instant>> = Mutex::new(None);
+
+/// Wake the sound device when a step is pressed, so the note that may follow
+/// starts on time; a sleeping device takes up to seconds to open. Silence
+/// plays for five seconds after the last press and then the device is let go.
+pub fn wake() {
+    let until = Instant::now() + Duration::from_secs(5);
+    if AWAKE_UNTIL.lock().unwrap().replace(until).is_some() {
+        return; // the running thread sees the later time
+    }
+    std::thread::spawn(|| {
+        let mut stream = Stream::open();
+        if let Some(s) = &mut stream {
+            s.start(vec![0; RATE as usize], u32::MAX);
+        }
+        loop {
+            std::thread::sleep(Duration::from_millis(500));
+            let mut until = AWAKE_UNTIL.lock().unwrap();
+            if until.is_none_or(|t| t <= Instant::now()) {
+                *until = None;
+                break;
+            }
+        }
+    });
+}
+
+/// Counts the sounds asked for, so a late one knows whether it is the newest.
+static ASKED: AtomicU64 = AtomicU64::new(0);
+
+// When the device or the PC stalls, the notes waiting behind it would all
+// start at once; only the newest of them is still worth hearing.
+fn stale(late: Duration, newest: bool) -> bool {
+    !newest && late > Duration::from_millis(200)
+}
+
+// Synthesis takes a few ms for a chord, so it runs on a short-lived thread
+// that sleeps while the sound plays and closes its stream afterwards.
+fn play(strikes: Vec<(f32, f32)>, volume: f32) {
+    let asked = Instant::now();
+    let number = ASKED.fetch_add(1, Ordering::Relaxed) + 1;
+    std::thread::spawn(move || {
+        let samples = render(&strikes, volume);
+        let Some(mut stream) = Stream::open() else {
+            return;
+        };
+        let late = asked.elapsed();
+        let skip = stale(late, ASKED.load(Ordering::Relaxed) == number);
+        crate::trace(|| format!("sound {number} late={} skip={skip}", late.as_millis()));
+        if !skip {
+            stream.start(samples, 1);
+            stream.finish();
         }
     });
 }
@@ -151,6 +229,14 @@ mod tests {
         let strikes: Vec<_> = chord_tones(11, 3).iter().map(|&f| (f, 0.1)).collect();
         assert!(render(&strikes, 1.0).len() > one.len());
         assert!(render(&[(1046.5, 0.0)], 0.0).iter().all(|&s| s == 0));
+    }
+
+    #[test]
+    fn only_the_newest_late_sound_plays() {
+        let ms = Duration::from_millis;
+        assert!(stale(ms(900), false));
+        assert!(!stale(ms(900), true));
+        assert!(!stale(ms(40), false), "notes on time ring over each other");
     }
 
     #[test]

@@ -100,31 +100,150 @@ pub fn system_animations_enabled() -> bool {
 }
 
 const RUN_KEY: &str = r"Software\Microsoft\Windows\CurrentVersion\Run";
+// where Task Manager notes which Run entries are switched off
+const APPROVED_KEY: &str =
+    r"Software\Microsoft\Windows\CurrentVersion\Explorer\StartupApproved\Run";
 const RUN_NAME: &str = "Scatterbrain";
 
-pub fn set_autostart(on: bool) -> std::io::Result<()> {
-    use winreg::enums::HKEY_CURRENT_USER;
-    use winreg::RegKey;
-    // a fresh profile may not have the Run key yet, so create it rather than open it
-    let (key, _) = RegKey::predef(HKEY_CURRENT_USER).create_subkey(RUN_KEY)?;
-    if on {
-        let exe = std::env::current_exe()?;
-        key.set_value(RUN_NAME, &format!("\"{}\"", exe.display()))
-    } else {
-        match key.delete_value(RUN_NAME) {
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(()),
-            r => r,
-        }
-    }
+fn env(name: &str) -> String {
+    std::env::var(name).unwrap_or_default()
 }
 
-pub fn autostart_enabled() -> bool {
+/// Task names are shared by every user of the PC, so it carries the user name.
+/// The uninstaller builds the same name.
+fn task_name() -> String {
+    format!("Scatterbrain-{}", env("USERNAME"))
+}
+
+// Runs schtasks without a console window; true when it succeeded.
+fn schtasks(args: &[&str]) -> bool {
+    use std::os::windows::process::CommandExt;
+    const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+    std::process::Command::new(format!(r"{}\System32\schtasks.exe", env("SystemRoot")))
+        .args(args)
+        .creation_flags(CREATE_NO_WINDOW)
+        .output()
+        .is_ok_and(|o| o.status.success())
+}
+
+/// A task that starts the app when this user logs in. Explorer holds back the
+/// programs in the Run key for a while after login, Task Scheduler does not.
+/// A trigger for one's own logon needs no admin rights.
+fn task_xml(exe: &str, user: &str) -> String {
+    let esc = |s: &str| s.replace('&', "&amp;").replace('<', "&lt;");
+    let (exe, user) = (esc(exe), esc(user));
+    // priority 5 is normal, the default for tasks is below normal
+    format!(
+        r#"<?xml version="1.0" encoding="UTF-16"?>
+<Task version="1.2" xmlns="http://schemas.microsoft.com/windows/2004/02/mit/task">
+  <RegistrationInfo><Description>Starts Scatterbrain at login.</Description></RegistrationInfo>
+  <Triggers><LogonTrigger><Enabled>true</Enabled><UserId>{user}</UserId></LogonTrigger></Triggers>
+  <Principals><Principal id="Author">
+    <UserId>{user}</UserId><LogonType>InteractiveToken</LogonType><RunLevel>LeastPrivilege</RunLevel>
+  </Principal></Principals>
+  <Settings>
+    <MultipleInstancesPolicy>IgnoreNew</MultipleInstancesPolicy>
+    <DisallowStartIfOnBatteries>false</DisallowStartIfOnBatteries>
+    <StopIfGoingOnBatteries>false</StopIfGoingOnBatteries>
+    <ExecutionTimeLimit>PT0S</ExecutionTimeLimit>
+    <Priority>5</Priority>
+  </Settings>
+  <Actions Context="Author"><Exec><Command>{exe}</Command><Arguments>--login</Arguments></Exec></Actions>
+</Task>"#
+    )
+}
+
+fn create_task(exe: &str) -> bool {
+    let xml = task_xml(exe, &format!(r"{}\{}", env("USERDOMAIN"), env("USERNAME")));
+    let file = std::env::temp_dir().join(format!("scatterbrain-task-{}.xml", std::process::id()));
+    let bytes: Vec<u8> = std::iter::once(0xFEFF)
+        .chain(xml.encode_utf16())
+        .flat_map(u16::to_le_bytes)
+        .collect();
+    let path = file.display().to_string();
+    let ok = std::fs::write(&file, bytes).is_ok()
+        && schtasks(&["/create", "/tn", &task_name(), "/xml", &path, "/f"]);
+    std::fs::remove_file(&file).ok();
+    ok
+}
+
+/// Make Windows start the app at login, or not. Runs on a worker thread; the
+/// latest wish wins. A task that already exists is left as it is, and the Run
+/// key only stays in use where Windows refuses the task.
+pub fn set_autostart(on: bool) {
+    use std::sync::atomic::{AtomicBool, Ordering};
+    use std::sync::Mutex;
+    static WANTED: AtomicBool = AtomicBool::new(false);
+    static BUSY: Mutex<()> = Mutex::new(());
+    WANTED.store(on, Ordering::SeqCst);
+    std::thread::spawn(|| {
+        let _one_at_a_time = BUSY.lock().unwrap();
+        if let Err(e) = apply_autostart(WANTED.load(Ordering::SeqCst)) {
+            crate::trace(|| format!("autostart: {e}"));
+        }
+    });
+}
+
+fn apply_autostart(on: bool) -> std::io::Result<()> {
+    use winreg::enums::HKEY_CURRENT_USER;
+    use winreg::RegKey;
+    let exe = std::env::current_exe()?.display().to_string();
+    let task = on && (schtasks(&["/query", "/tn", &task_name()]) || create_task(&exe));
+    crate::trace(|| format!("autostart wanted={on} task={task}"));
+    if !on {
+        schtasks(&["/delete", "/tn", &task_name(), "/f"]);
+    }
+    let user = RegKey::predef(HKEY_CURRENT_USER);
+    // a fresh profile may not have the Run key yet, so create it rather than open it
+    let (run, _) = user.create_subkey(RUN_KEY)?;
+    if on && !task {
+        return run.set_value(RUN_NAME, &format!("\"{exe}\" --login"));
+    }
+    run.delete_value(RUN_NAME).ok();
+    if let Ok(k) = user.open_subkey_with_flags(APPROVED_KEY, winreg::enums::KEY_SET_VALUE) {
+        k.delete_value(RUN_NAME).ok();
+    }
+    Ok(())
+}
+
+/// The Run entry was switched off in Task Manager. The task must not bring it
+/// back when it replaces that entry.
+pub fn autostart_off_in_task_manager() -> bool {
     use winreg::enums::HKEY_CURRENT_USER;
     use winreg::RegKey;
     RegKey::predef(HKEY_CURRENT_USER)
-        .open_subkey(RUN_KEY)
-        .and_then(|k| k.get_value::<String, _>(RUN_NAME))
-        .is_ok()
+        .open_subkey(APPROVED_KEY)
+        .and_then(|k| k.get_raw_value(RUN_NAME))
+        .is_ok_and(|v| v.bytes.first().is_some_and(|b| b & 1 == 1))
+}
+
+/// Today in local time, as a day number.
+pub fn today() -> i32 {
+    let mut t: SYSTEMTIME = unsafe { std::mem::zeroed() };
+    unsafe { windows_sys::Win32::System::SystemInformation::GetLocalTime(&mut t) };
+    scatterbrain_core::day_number(t.wYear as i32, t.wMonth as u32, t.wDay as u32)
+}
+
+/// Explorer has put up the desktop and the taskbar.
+pub fn desktop_ready() -> bool {
+    let tray = wide("Shell_TrayWnd");
+    unsafe {
+        !GetShellWindow().is_null() && !FindWindowW(tray.as_ptr(), std::ptr::null()).is_null()
+    }
+}
+
+/// Processor time since boot over all cores, idle and total.
+pub fn cpu_times() -> (u64, u64) {
+    use windows_sys::Win32::System::Threading::GetSystemTimes;
+    let zero = FILETIME {
+        dwLowDateTime: 0,
+        dwHighDateTime: 0,
+    };
+    let (mut idle, mut kernel, mut user) = (zero, zero, zero);
+    unsafe { GetSystemTimes(&mut idle, &mut kernel, &mut user) };
+    let n = |f: FILETIME| (f.dwHighDateTime as u64) << 32 | f.dwLowDateTime as u64;
+    // kernel time includes the idle time
+    (n(idle), n(kernel) + n(user))
 }
 
 pub fn wide(s: &str) -> Vec<u16> {
@@ -173,5 +292,17 @@ pub fn set_dark_title_bar(hwnd: HWND, dark: bool) {
             &v as *const BOOL as *const core::ffi::c_void,
             4,
         );
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn task_escapes_names() {
+        let xml = task_xml(r"C:\Users\R&D\scatterbrain.exe", r"PC\R&D");
+        assert!(xml.contains(r"<Command>C:\Users\R&amp;D\scatterbrain.exe</Command>"));
+        assert_eq!(xml.matches(r"<UserId>PC\R&amp;D</UserId>").count(), 2);
     }
 }

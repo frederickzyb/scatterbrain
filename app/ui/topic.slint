@@ -4,6 +4,8 @@ export struct ItemData {
     id: int,
     text: string,
     detail: string,
+    // weekdays it comes back on, one bit each from Monday (1) to Sunday (64)
+    repeat: int,
 }
 
 export struct Particle {
@@ -12,6 +14,105 @@ export struct Particle {
     s: float,
     g: float,
     light: bool,
+}
+
+// The small circular arrow that marks a repeating step.
+component RepeatIcon inherits Path {
+    in property <color> colour: Theme.text-3;
+    width: Theme.px(10);
+    height: Theme.px(10);
+    viewbox-width: 14;
+    viewbox-height: 14;
+    commands: "M 12 7 A 5 5 0 1 1 10.2 3.2 M 10.4 0.6 L 10.4 3.4 L 7.6 3.4";
+    stroke: colour;
+    stroke-width: Theme.px(1.1);
+    stroke-line-cap: round;
+    stroke-line-join: round;
+}
+
+// The days a step repeats on; none chosen means it does not. Reachable with
+// Tab, where 1 to 7 switch a day and d all of them.
+component RepeatRow inherits Rectangle {
+    in-out property <int> days;
+    in property <color> accent;
+    callback accepted();
+    callback cancelled();
+    height: Theme.px(22);
+
+    pure function has(day: int) -> bool {
+        return Math.mod(Math.floor(days / day), 2) == 1;
+    }
+    function switch-day(day: int) {
+        days = has(day) ? days - day : days + day;
+    }
+    function switch-daily() {
+        days = days == 127 ? 0 : 127;
+    }
+
+    fs := FocusScope {
+        focus-on-click: false;
+        key-pressed(e) => {
+            if (e.text == Key.Return) { accepted(); return accept; }
+            if (e.text == Key.Escape) { cancelled(); return accept; }
+            if (e.text == "d") { switch-daily(); return accept; }
+            if (e.text == "1") { switch-day(1); return accept; }
+            if (e.text == "2") { switch-day(2); return accept; }
+            if (e.text == "3") { switch-day(4); return accept; }
+            if (e.text == "4") { switch-day(8); return accept; }
+            if (e.text == "5") { switch-day(16); return accept; }
+            if (e.text == "6") { switch-day(32); return accept; }
+            if (e.text == "7") { switch-day(64); return accept; }
+            return reject;
+        }
+    }
+    if fs.has-focus: Rectangle {
+        y: parent.height - 1px;
+        height: 1px;
+        background: root.accent;
+    }
+    RepeatIcon {
+        x: 0;
+        y: (parent.height - self.height) / 2;
+        colour: days == 0 ? Theme.text-3 : root.accent;
+    }
+    Text {
+        x: Theme.px(15);
+        width: Theme.px(34);
+        height: parent.height;
+        text: "Daily";
+        color: days == 127 ? root.accent : daily-ta.has-hover ? Theme.text : Theme.text-3;
+        font-size: Theme.px(11);
+        vertical-alignment: center;
+        daily-ta := TouchArea {
+            mouse-cursor: pointer;
+            clicked => { switch-daily(); }
+        }
+    }
+    for d[i] in [
+        { letter: "M", bit: 1 }, { letter: "T", bit: 2 }, { letter: "W", bit: 4 }, { letter: "T", bit: 8 },
+        { letter: "F", bit: 16 }, { letter: "S", bit: 32 }, { letter: "S", bit: 64 },
+    ]: Rectangle {
+        x: root.width - (7 - i) * Theme.px(20);
+        y: Theme.px(2);
+        width: Theme.px(18);
+        height: Theme.px(18);
+        border-radius: Theme.px(4);
+        background: has(d.bit) ? root.accent.with-alpha(0.22) : day-ta.has-hover ? Theme.hover : transparent;
+        Text {
+            width: parent.width;
+            height: parent.height;
+            text: d.letter;
+            color: has(d.bit) ? Theme.text : Theme.text-3;
+            font-size: Theme.px(11);
+            font-weight: has(d.bit) ? 600 : 400;
+            horizontal-alignment: center;
+            vertical-alignment: center;
+        }
+        day-ta := TouchArea {
+            mouse-cursor: pointer;
+            clicked => { switch-day(d.bit); }
+        }
+    }
 }
 
 // One next step. Hover expands the detail, double click edits, a drag to the
@@ -29,7 +130,8 @@ component ItemRow inherits Rectangle {
     callback complete(int, length);
     // the reward starts as the item sets off, the data change follows when it has left
     callback leave(length, bool);
-    callback edit(int, string, string);
+    callback edit(int, string, string, int);
+    callback press();
     callback reorder(int, int);
     callback focus-move(int);
     callback focus-me();
@@ -48,6 +150,7 @@ component ItemRow inherits Rectangle {
     property <bool> holding: false;
     property <bool> leaving: false;
     property <float> row-opacity: 1;
+    property <int> edit-days;
 
     // swipe progress up to the threshold, the click past it, and the exit
     property <length> threshold: root.width * 0.4;
@@ -210,6 +313,10 @@ component ItemRow inherits Rectangle {
                         overflow: elide;
                         horizontal-stretch: 1;
                     }
+                    if root.item.repeat != 0: VerticalLayout {
+                        alignment: center;
+                        RepeatIcon { }
+                    }
                     if has-detail: Text {
                         text: "\u{2026}";
                         color: Theme.text-3;
@@ -292,6 +399,12 @@ component ItemRow inherits Rectangle {
                     vertical-alignment: center;
                 }
             }
+            if editing: RepeatRow {
+                accent: root.accent;
+                days <=> root.edit-days;
+                accepted => { save-edit(); }
+                cancelled => { cancel-edit(); }
+            }
         }
     }
 
@@ -321,6 +434,7 @@ component ItemRow inherits Rectangle {
             }
         }
         pointer-event(e) => {
+            if (e.kind == PointerEventKind.down) { root.press(); }
             if (e.kind == PointerEventKind.up && !leaving && !holding) {
                 if (axis == 1 && past) {
                     holding = true;
@@ -369,6 +483,7 @@ component ItemRow inherits Rectangle {
         if (editing) { return; }
         edit-text.text = root.item.text;
         edit-detail.text = root.item.detail;
+        edit-days = root.item.repeat;
         editing = true;
         edit-text.focus();
         edit-text.set-selection-offsets(0, edit-text.text.character-count);
@@ -381,7 +496,7 @@ component ItemRow inherits Rectangle {
 
     function save-edit() {
         if (edit-text.text != "") {
-            root.edit(root.item.id, edit-text.text, edit-detail.text);
+            root.edit(root.item.id, edit-text.text, edit-detail.text, edit-days);
         }
         editing = false;
         fs.focus();
@@ -423,11 +538,14 @@ export component TopicWindow inherits Window {
     background: transparent;
     default-font-family: Theme.font;
     width: Theme.px(280);
-    height: Theme.px(472);
+    // room for hover details and the editors; more when many steps repeat
+    height: Theme.px(472 + 24 * max(0, items.length - 5));
 
     in property <string> topic-title;
     in property <color> accent: #7c5cf0;
     in property <[ItemData]> items: [];
+    // three ordinary steps are listed, only repeating ones can be added
+    in property <bool> full;
     in property <string> last-line;
     in-out property <string> note;
     in property <bool> undo-visible;
@@ -457,11 +575,12 @@ export component TopicWindow inherits Window {
     property <bool> last-on: false;
 
     callback drag-start();
-    callback add(string, string);
+    callback add(string, string, int) -> bool;
+    callback press();
     callback complete(int);
     callback reward();
     callback undo();
-    callback edit(int, string, string);
+    callback edit(int, string, string, int);
     callback reorder(int, int);
     callback note-changed(string);
 
@@ -477,6 +596,7 @@ export component TopicWindow inherits Window {
     property <float> burst-t: 0;
     property <bool> bursting: false;
     property <bool> detail-open: false;
+    property <int> entry-days: 0;
 
     forward-focus: keys;
 
@@ -654,7 +774,8 @@ export component TopicWindow inherits Window {
                 enter-from: root.enter-from;
                 leave(y, left) => { root.reward(); root.fire-burst(y + content.y, left); }
                 complete(id, y) => { root.complete(id); root.flash-last(); root.focused-index = -1; keys.focus(); }
-                edit(id, t, d) => { root.edit(id, t, d); }
+                edit(id, t, d, days) => { root.edit(id, t, d, days); }
+                press => { root.press(); }
                 reorder(from, to) => { root.reorder(from, to); }
                 focus-move(d) => { root.focused-index = clamp(i + d, 0, root.items.length - 1); }
                 focus-me => { root.focused-index = i; }
@@ -712,9 +833,9 @@ export component TopicWindow inherits Window {
             }
 
             entry := Rectangle {
-                height: root.items.length < 3 && detail-open ? Theme.px(50) : Theme.px(28);
+                height: detail-open ? Theme.px(74) : Theme.px(28);
                 animate height { duration: Theme.mv(150ms); easing: ease-out; }
-                if root.items.length < 3: VerticalLayout {
+                VerticalLayout {
                     alignment: start;
                     Rectangle {
                         height: Theme.px(28);
@@ -726,6 +847,8 @@ export component TopicWindow inherits Window {
                             font-size: Theme.px(12);
                             color: Theme.text;
                             single-line: true;
+                            enabled: !root.full || detail-open;
+                            visible: self.enabled;
                             key-pressed(e) => {
                                 if (e.text == Key.Return && e.modifiers.shift) {
                                     detail-open = true;
@@ -739,9 +862,9 @@ export component TopicWindow inherits Window {
                                 return reject;
                             }
                         }
-                        if input.text == "": Text {
+                        if input.text == "" || !input.enabled: Text {
                             x: 0;
-                            text: "Next step";
+                            text: !root.full ? "Next step" : detail-open ? "Repeating step" : "Finish one first";
                             color: Theme.text-3;
                             font-size: Theme.px(12);
                             vertical-alignment: center;
@@ -764,7 +887,8 @@ export component TopicWindow inherits Window {
                                 mouse-cursor: pointer;
                                 clicked => {
                                     detail-open = !detail-open;
-                                    if (detail-open) { detail-input.focus(); } else { input.focus(); }
+                                    entry-days = detail-open && root.full ? 127 : 0;
+                                    if (detail-open && !root.full) { detail-input.focus(); } else { input.focus(); }
                                 }
                             }
                         }
@@ -795,23 +919,22 @@ export component TopicWindow inherits Window {
                             height: Theme.px(22);
                         }
                     }
+                    if detail-open: RepeatRow {
+                        accent: root.accent;
+                        days <=> root.entry-days;
+                        accepted => { submit(); }
+                        cancelled => { detail-open = false; input.focus(); }
+                    }
                     function submit() {
-                        if (input.text != "") {
-                            root.add(input.text, detail-input.text);
+                        // refused, and kept in the box, when the card is full and no day is chosen
+                        if (input.text != "" && root.add(input.text, detail-input.text, detail-open ? root.entry-days : 0)) {
                             input.text = "";
                             detail-input.text = "";
                             detail-open = false;
+                            entry-days = 0;
                             input.focus();
                         }
                     }
-                }
-                if root.items.length >= 3: Text {
-                    x: 0;
-                    text: "Finish one first";
-                    color: Theme.text-3;
-                    font-size: Theme.px(12);
-                    vertical-alignment: center;
-                    height: parent.height;
                 }
             }
         }

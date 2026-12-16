@@ -15,7 +15,7 @@ use global_hotkey::hotkey::HotKey;
 use global_hotkey::{GlobalHotKeyEvent, GlobalHotKeyManager, HotKeyState};
 use platform::{AppEvent, WindowKind, WindowSpec, ZMode};
 use scatterbrain_core::{self as sb, Data, Position, Saver};
-use slint::{ComponentHandle, ModelRc, Timer, VecModel};
+use slint::{ComponentHandle, Model, ModelRc, Timer, VecModel};
 use std::cell::RefCell;
 use std::collections::HashMap;
 use std::path::PathBuf;
@@ -65,8 +65,18 @@ struct Drag {
 
 struct Undo {
     topic: u64,
+    item: u64,
     done: u64,
     index: usize,
+}
+
+fn item_data(i: &sb::Item) -> ItemData {
+    ItemData {
+        id: i.id as i32,
+        text: i.text.as_str().into(),
+        detail: i.detail.as_str().into(),
+        repeat: i.repeat as i32,
+    }
 }
 
 struct App {
@@ -90,6 +100,10 @@ struct App {
     dark: bool,
     import_candidate: Option<Data>,
     intro_playing: bool,
+    // the light-up of a login start is still waiting for a calm moment
+    intro_waiting: bool,
+    // the day the cards show, to notice midnight
+    day: i32,
     combo: u32,
     combo_at: Instant,
     streak: u32,
@@ -124,6 +138,47 @@ impl App {
         let (w, h) = self.card_size();
         let i = (MARGIN as f32 * self.scale()) as i32;
         (i, w - 2 * i, h - 2 * i)
+    }
+
+    /// Height of the card of `t`: its slot, or more when repeating steps make
+    /// the list longer. 117 is everything around the rows in topic.slint.
+    fn card_height(&self, t: &sb::Topic) -> i32 {
+        let rows = t.due_items(self.day).count() as i32;
+        self.card_box()
+            .2
+            .max(((117 + 24 * rows) as f32 * self.scale()) as i32)
+    }
+
+    /// Move every window to its stored position, adjusted to the monitors that
+    /// are there and to cards that need more room. The stored position stays,
+    /// so cards return to it when the reason has gone.
+    fn place(&self) {
+        if self.drag.is_some() {
+            return;
+        }
+        let areas = win::work_areas();
+        let (ins, cw, ch) = self.card_box();
+        let (mut windows, mut slots, mut heights) = (Vec::new(), Vec::new(), Vec::new());
+        for t in self.data.active_topics() {
+            let (Some(p), Some(w)) = (t.position, self.windows.get(&t.id)) else {
+                continue;
+            };
+            let (left, top) = snap::keep_visible(p.x + ins, p.y + ins, cw, ch, &areas);
+            windows.push(w);
+            slots.push(win::Rect {
+                left,
+                top,
+                right: left + cw,
+                bottom: top + ch,
+            });
+            heights.push(self.card_height(t));
+        }
+        let tops = snap::make_room(&slots, &heights, &areas, GAP);
+        for ((w, slot), top) in windows.iter().zip(&slots).zip(tops) {
+            let corner = slint::PhysicalPosition::new(slot.left - ins, top - ins);
+            w.window()
+                .set_position(slint::WindowPosition::Physical(corner));
+        }
     }
 
     // xorshift, plenty for particle variation
@@ -246,19 +301,47 @@ impl App {
         };
         w.set_topic_title(t.title.as_str().into());
         w.set_accent(colour(&t.colour));
-        let items: Vec<ItemData> = t
-            .items
-            .iter()
-            .map(|i| ItemData {
-                id: i.id as i32,
-                text: i.text.as_str().into(),
-                detail: i.detail.as_str().into(),
-            })
-            .collect();
+        let items: Vec<ItemData> = t.due_items(self.day).map(item_data).collect();
         w.set_items(ModelRc::new(VecModel::from(items)));
+        w.set_full(t.is_full());
         w.set_note(t.note.as_str().into());
         glow::item_ring(w, (CARD_W - 2 * MARGIN - 28) as usize, 24);
         self.bind_last(id);
+        self.place();
+    }
+
+    /// After midnight: list the repeating steps that have come due. They are
+    /// inserted into the rows already there, so an edit in progress survives.
+    fn new_day(&mut self) {
+        let today = win::today();
+        if today == self.day {
+            return;
+        }
+        self.day = today;
+        for (id, w) in &self.windows {
+            let Ok(t) = self.data.topic(*id) else {
+                continue;
+            };
+            let rows = w.get_items();
+            let Some(rows) = rows.as_any().downcast_ref::<VecModel<ItemData>>() else {
+                continue;
+            };
+            // only a clock set back takes rows away
+            if rows
+                .iter()
+                .any(|r| t.due_items(today).all(|i| i.id as i32 != r.id))
+            {
+                self.bind_topic(*id);
+                continue;
+            }
+            for (n, i) in t.due_items(today).enumerate() {
+                if rows.row_data(n).is_none_or(|r| r.id != i.id as i32) {
+                    rows.insert(n, item_data(i));
+                }
+            }
+        }
+        trace(|| format!("new day {today}"));
+        self.place();
     }
 
     fn bind_last(&self, id: u64) {
@@ -438,20 +521,35 @@ impl App {
             .ok()
             .and_then(|t| t.items.iter().position(|i| i.id == item))
             .unwrap_or(0);
-        if let Ok(done) = self.data.complete_item(topic, item, sb::now_ms()) {
+        let row = self.row_of(topic, item);
+        if let Ok(done) = self
+            .data
+            .complete_item(topic, item, sb::now_ms(), win::today())
+        {
             self.undo = Some(Undo {
                 topic,
+                item,
                 done: done.id,
                 index,
             });
             self.save();
-            self.enter(topic, 1, index);
+            self.enter(topic, 1, row);
             self.bind_topic(topic);
             self.bind_week();
             if let Some(w) = self.windows.get(&topic) {
                 w.set_undo_visible(true);
             }
         }
+    }
+
+    /// Where an item stands among the listed rows; stored ones that are not
+    /// due are not counted.
+    fn row_of(&self, topic: u64, item: u64) -> usize {
+        self.data
+            .topic(topic)
+            .ok()
+            .and_then(|t| t.due_items(self.day).position(|i| i.id == item))
+            .unwrap_or(0)
     }
 
     // How the rows appear after the next rebind: 1 slides the rows from
@@ -572,7 +670,7 @@ impl App {
         };
         if self.data.undo_complete(u.topic, u.done, u.index).is_ok() {
             self.save();
-            self.enter(u.topic, 2, u.index);
+            self.enter(u.topic, 2, self.row_of(u.topic, u.item));
             self.bind_topic(u.topic);
             self.bind_week();
         }
@@ -616,6 +714,8 @@ struct Flags {
     replay: bool,
     // sent by the installer: close the running copy cleanly so it saves first
     quit: bool,
+    // started by Windows at login
+    login: bool,
 }
 
 fn flags() -> Flags {
@@ -626,6 +726,7 @@ fn flags() -> Flags {
             "--week" => f.week = true,
             "--replay" => f.replay = true,
             "--quit" => f.quit = true,
+            "--login" => f.login = true,
             _ => {}
         }
     }
@@ -681,11 +782,6 @@ fn ensure_window(app: &Shared, id: u64, shown: bool) {
     let a = app.borrow();
     a.bind_topic(id);
     let w = &a.windows[&id];
-    if let Some(p) = a.data.topic(id).ok().and_then(|t| t.position) {
-        w.window().set_position(slint::WindowPosition::Physical(
-            slint::PhysicalPosition::new(p.x, p.y),
-        ));
-    }
     w.show().expect("show");
     if shown {
         w.set_shown(true);
@@ -693,7 +789,7 @@ fn ensure_window(app: &Shared, id: u64, shown: bool) {
 }
 
 /// Make the open windows match the active topics: new ones appear, archived
-/// ones hide, positions are fixed up for the current monitors.
+/// ones hide, new ones get a free slot.
 fn sync_windows(app: &Shared) {
     let (active, areas, (ins, cw, ch)) = {
         let a = app.borrow();
@@ -722,21 +818,21 @@ fn sync_windows(app: &Shared) {
                 .into_iter();
         for id in &active {
             let t = a.data.topic_mut(*id).unwrap();
-            let pos = match t.position {
-                Some(p) => snap::keep_visible(p.x + ins, p.y + ins, cw, ch, &areas),
-                None => slots
-                    .by_ref()
-                    .find(|(x, y)| {
-                        let r = win::Rect {
-                            left: *x,
-                            top: *y,
-                            right: x + cw,
-                            bottom: y + ch,
-                        };
-                        !taken.iter().any(|o| o.intersects(&r))
-                    })
-                    .unwrap_or((areas[0].left, areas[0].top)),
-            };
+            if t.position.is_some() {
+                continue;
+            }
+            let pos = slots
+                .by_ref()
+                .find(|(x, y)| {
+                    let r = win::Rect {
+                        left: *x,
+                        top: *y,
+                        right: x + cw,
+                        bottom: y + ch,
+                    };
+                    !taken.iter().any(|o| o.intersects(&r))
+                })
+                .unwrap_or((areas[0].left, areas[0].top));
             t.position = Some(Position {
                 x: pos.0 - ins,
                 y: pos.1 - ins,
@@ -769,11 +865,25 @@ fn wire_topic(app: &Shared, id: u64, w: &TopicWindow) {
     });
 
     let a = app.clone();
-    w.on_add(move |t, d| {
+    w.on_add(move |t, d, repeat| {
         let mut app = a.borrow_mut();
-        if app.data.add_item(id, &t, &d, sb::now_ms()).is_ok() {
+        let added = app
+            .data
+            .add_repeating(id, &t, &d, repeat as u8, sb::now_ms())
+            .is_ok();
+        if added {
             app.save();
             app.bind_topic(id);
+        }
+        added
+    });
+
+    let a = app.clone();
+    w.on_press(move || {
+        let app = a.borrow();
+        let s = &app.data.settings;
+        if s.sound && s.volume > 0 {
+            sound::wake();
         }
     });
 
@@ -793,16 +903,24 @@ fn wire_topic(app: &Shared, id: u64, w: &TopicWindow) {
     let a = app.clone();
     w.on_reward(move || {
         let mut app = a.borrow_mut();
-        let cleared = app.data.topic(id).is_ok_and(|t| t.items.len() == 1);
+        let day = app.day;
+        let cleared = app
+            .data
+            .topic(id)
+            .is_ok_and(|t| t.due_items(day).count() == 1);
         app.celebrate(id, cleared);
     });
     let a = app.clone();
     w.on_undo(move || a.borrow_mut().undo());
 
     let a = app.clone();
-    w.on_edit(move |item, t, d| {
+    w.on_edit(move |item, t, d, repeat| {
         let mut app = a.borrow_mut();
-        if app.data.edit_item(id, item as u64, &t, &d).is_ok() {
+        if app
+            .data
+            .edit_item(id, item as u64, &t, &d, repeat as u8)
+            .is_ok()
+        {
             app.save();
             app.bind_topic(id);
         }
@@ -814,12 +932,15 @@ fn wire_topic(app: &Shared, id: u64, w: &TopicWindow) {
         let Ok(t) = app.data.topic(id) else {
             return;
         };
-        let mut ids: Vec<u64> = t.items.iter().map(|i| i.id).collect();
+        let mut ids: Vec<u64> = t.due_items(app.day).map(|i| i.id).collect();
         let (from, to) = (from as usize, to as usize);
         if from < ids.len() && to < ids.len() && from != to {
             let moved = ids.remove(from);
             ids.insert(to, moved);
-            app.data.reorder_items(id, &ids).ok();
+            // repeating steps that are not due stay on top of the list
+            let hidden = t.items.iter().filter(|i| !i.is_due(app.day));
+            let order: Vec<u64> = hidden.map(|i| i.id).chain(ids).collect();
+            app.data.reorder_items(id, &order).ok();
             app.save();
         }
         app.bind_topic(id);
@@ -1193,9 +1314,7 @@ fn set_autostart(app: &Shared, on: bool) {
     {
         let mut a = app.borrow_mut();
         a.data.settings.autostart = on;
-        if let Err(e) = win::set_autostart(on) {
-            eprintln!("autostart: {e}");
-        }
+        win::set_autostart(on);
     }
     after_settings_change(app);
 }
@@ -1218,10 +1337,57 @@ fn replay_intro(app: &Shared) {
     if playing || windows.is_empty() {
         return;
     }
-    app.borrow_mut().intro_playing = true;
+    {
+        let mut a = app.borrow_mut();
+        a.intro_playing = true;
+        a.intro_waiting = false;
+    }
     let a = app.clone();
+    trace(|| format!("light-up {}", sb::now_ms()));
     intro::light_up(windows, timing, move || {
+        trace(|| format!("light-up done {}", sb::now_ms()));
         a.borrow_mut().intro_playing = false
+    });
+}
+
+/// The start of the app: the cards appear, then light up one after another.
+/// At login the cards wait for the desktop and the light-up for a calm PC,
+/// unless it is replayed by hand before that.
+fn play_intro(app: &Shared, login: bool) {
+    let cards = {
+        let a = app.clone();
+        move || {
+            let a = a.borrow();
+            a.place();
+            a.apply_layer();
+            let order = a.data.active_topics().filter_map(|t| a.windows.get(&t.id));
+            let order: Vec<slint::Weak<TopicWindow>> = order.map(|w| w.as_weak()).collect();
+            (order, a.timing())
+        }
+    };
+    if !login {
+        let (order, timing) = cards();
+        app.borrow_mut().intro_playing = true;
+        let a = app.clone();
+        intro::appear(&order, timing, move || {
+            a.borrow_mut().intro_playing = false;
+            replay_intro(&a);
+        });
+        return;
+    }
+    app.borrow_mut().intro_waiting = true;
+    let a = app.clone();
+    intro::when_desktop_ready(move || {
+        trace(|| format!("desktop ready {}", sb::now_ms()));
+        let (order, timing) = cards();
+        intro::appear(&order, timing, move || {
+            trace(|| format!("cards shown {}", sb::now_ms()));
+            intro::when_settled(move || {
+                if a.borrow().intro_waiting {
+                    replay_intro(&a);
+                }
+            });
+        });
     });
 }
 
@@ -1344,17 +1510,17 @@ fn handle_event(app: &Shared, ev: AppEvent) {
                 .copied()
                 .unwrap_or(areas[0]);
             let others: Vec<win::Rect> = a
-                .windows
-                .values()
-                .filter_map(|w| platform::adapter_of(w.window()))
-                .filter(|o| o.hwnd() != hwnd && o.is_visible())
-                .map(|o| {
+                .data
+                .active_topics()
+                .filter_map(|t| Some((t, platform::adapter_of(a.windows.get(&t.id)?.window())?)))
+                .filter(|(_, o)| o.hwnd() != hwnd && o.is_visible())
+                .map(|(t, o)| {
                     let r = o.outer_rect();
                     win::Rect {
                         left: r.left + ins,
                         top: r.top + ins,
                         right: r.left + ins + cw,
-                        bottom: r.top + ins + ch,
+                        bottom: r.top + ins + a.card_height(t),
                     }
                 })
                 .collect();
@@ -1365,11 +1531,12 @@ fn handle_event(app: &Shared, ev: AppEvent) {
         AppEvent::PointerUp(hwnd) => {
             let mut a = app.borrow_mut();
             trace(|| format!("pointer-up {hwnd:?} drag={}", a.drag.is_some()));
-            if a.drag.as_ref().is_some_and(|d| d.hwnd == hwnd) {
-                a.drag = None;
+            if let Some(d) = a.drag.take_if(|d| d.hwnd == hwnd) {
                 if let Some(ad) = platform::adapter_by_hwnd(hwnd) {
                     let r = ad.outer_rect();
-                    if let Some(id) = a.topic_of_hwnd(hwnd) {
+                    // a plain click must not store a spot the card was only pushed to
+                    let moved = (r.left, r.top) != d.origin;
+                    if let Some(id) = a.topic_of_hwnd(hwnd).filter(|_| moved) {
                         a.data
                             .set_position(
                                 id,
@@ -1382,6 +1549,7 @@ fn handle_event(app: &Shared, ev: AppEvent) {
                         a.save();
                     }
                 }
+                a.place();
             }
         }
         AppEvent::Focus(hwnd, focused) => {
@@ -1448,7 +1616,7 @@ fn main() {
     let dir = data_dir();
     std::fs::create_dir_all(&dir).ok();
     let path = dir.join("scatterbrain.json");
-    let (data, source) = sb::load(&path);
+    let (mut data, source) = sb::load(&path);
     let first_run = source == sb::LoadSource::Fresh;
     if let sb::LoadSource::MovedAside(p) = &source {
         eprintln!("data file was unreadable and moved to {}", p.display());
@@ -1459,6 +1627,8 @@ fn main() {
         sb::Theme::Light => false,
         sb::Theme::Dark => true,
     };
+    let switched_off = data.settings.autostart && win::autostart_off_in_task_manager();
+    data.settings.autostart &= !switched_off;
     let autostart = data.settings.autostart;
 
     let app: Shared = Rc::new(RefCell::new(App {
@@ -1482,6 +1652,8 @@ fn main() {
         dark,
         import_candidate: None,
         intro_playing: false,
+        intro_waiting: false,
+        day: win::today(),
         combo: 0,
         combo_at: Instant::now(),
         streak: 0,
@@ -1497,10 +1669,12 @@ fn main() {
             | 1,
     }));
 
-    if first_run {
-        win::set_autostart(true).ok();
-    } else if autostart != win::autostart_enabled() {
-        win::set_autostart(autostart).ok();
+    // a start by Windows proves the entry works, and login is busy enough
+    if !(f.login && autostart) {
+        if switched_off {
+            app.borrow().save();
+        }
+        win::set_autostart(autostart);
     }
 
     {
@@ -1526,18 +1700,9 @@ fn main() {
         let mut a = app.borrow_mut();
         for (i, id) in active.iter().enumerate() {
             let t = a.data.topic_mut(*id).unwrap();
-            t.position = Some(match t.position {
-                Some(p) => {
-                    let (x, y) = snap::keep_visible(p.x + ins, p.y + ins, cw, ch, &areas);
-                    Position {
-                        x: x - ins,
-                        y: y - ins,
-                    }
-                }
-                None => Position {
-                    x: defaults[i].0 - ins,
-                    y: defaults[i].1 - ins,
-                },
+            t.position.get_or_insert(Position {
+                x: defaults[i].0 - ins,
+                y: defaults[i].1 - ins,
             });
         }
         if first_run {
@@ -1557,23 +1722,15 @@ fn main() {
     )
     .ok();
 
-    {
-        let a = app.borrow();
-        let order: Vec<slint::Weak<TopicWindow>> = a
-            .data
-            .active_topics()
-            .filter_map(|t| a.windows.get(&t.id))
-            .map(|w| w.as_weak())
-            .collect();
-        let timing = a.timing();
-        drop(a);
-        app.borrow_mut().intro_playing = true;
-        let a2 = app.clone();
-        intro::boot(order, timing, move || a2.borrow_mut().intro_playing = false);
-    }
+    trace(|| format!("started login={} {}", f.login, sb::now_ms()));
+    play_intro(&app, f.login);
 
     let a2 = app.clone();
-    let _minute = intro::minute_timer(move || a2.borrow().refresh_times());
+    let _minute = intro::minute_timer(move || {
+        let mut a = a2.borrow_mut();
+        a.new_day();
+        a.refresh_times();
+    });
 
     let a2 = app.clone();
     platform::set_handler(move |ev| handle_event(&a2, ev));

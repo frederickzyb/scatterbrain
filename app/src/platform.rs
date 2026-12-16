@@ -14,7 +14,7 @@ use std::cell::{Cell, RefCell};
 use std::collections::VecDeque;
 use std::rc::Rc;
 use std::sync::{Arc, Mutex};
-use std::time::Instant;
+use std::time::{Duration, Instant};
 use windows_sys::Win32::Foundation::*;
 use windows_sys::Win32::Graphics::Gdi::*;
 use windows_sys::Win32::System::DataExchange::*;
@@ -792,6 +792,49 @@ struct Inner {
     handler: RefCell<Option<Handler>>,
     thread_id: u32,
     start: Instant,
+    // the clock behind timers and animations; see `steady`
+    steady: Cell<u32>,
+    clock: Cell<Duration>,
+    stepped: Cell<Instant>,
+    skipped: Cell<Duration>,
+}
+
+/// The longest step an animation makes per frame while the clock is steady.
+const MAX_STEP: Duration = Duration::from_millis(40);
+
+impl Inner {
+    fn now(&self) -> Duration {
+        if self.steady.get() > 0 {
+            self.clock.get()
+        } else {
+            self.start.elapsed() - self.skipped.get()
+        }
+    }
+
+    /// Advance the steady clock after a loop pass that meant to wait `waited`.
+    fn step(&self, waited: Duration) {
+        let real = self.stepped.replace(Instant::now()).elapsed();
+        self.clock.set(self.clock.get() + real.min(waited + MAX_STEP));
+    }
+}
+
+/// While any part of the app holds the clock steady, a frame that takes long
+/// slows timers and animations down instead of making them jump ahead.
+pub fn steady(on: bool) {
+    with_inner(|i| {
+        if on {
+            if i.steady.get() == 0 {
+                i.clock.set(i.now());
+                i.stepped.set(Instant::now());
+            }
+            i.steady.set(i.steady.get() + 1);
+        } else {
+            i.steady.set(i.steady.get() - 1);
+            if i.steady.get() == 0 {
+                i.skipped.set(i.start.elapsed() - i.clock.get());
+            }
+        }
+    });
 }
 
 thread_local! {
@@ -869,6 +912,10 @@ pub fn install() {
         handler: RefCell::new(None),
         thread_id: unsafe { GetCurrentThreadId() },
         start: Instant::now(),
+        steady: Cell::new(0),
+        clock: Cell::new(Duration::ZERO),
+        stepped: Cell::new(Instant::now()),
+        skipped: Cell::new(Duration::ZERO),
     });
     INNER.with(|i| *i.borrow_mut() = Some(inner.clone()));
     slint::platform::set_platform(Box::new(Win32Platform { inner })).expect("set platform");
@@ -887,6 +934,12 @@ pub fn install() {
             WINEVENT_OUTOFCONTEXT,
         );
     }
+}
+
+// Test hook: extra milliseconds per animated frame, to act like a busy PC.
+fn slow_frames() -> Duration {
+    let ms = std::env::var("SCATTERBRAIN_SLOW_FRAMES").ok();
+    Duration::from_millis(ms.and_then(|v| v.parse().ok()).unwrap_or(0))
 }
 
 /// The first top-level window of this app's class, from any process.
@@ -956,7 +1009,10 @@ impl Platform for Win32Platform {
 
     fn run_event_loop(&self) -> Result<(), PlatformError> {
         let inner = &self.inner;
+        let slow = slow_frames();
+        let mut timeout = 0;
         loop {
+            inner.step(Duration::from_millis(timeout as u64));
             slint::platform::update_timers_and_animations();
             let mut any = false;
             unsafe {
@@ -997,7 +1053,10 @@ impl Platform for Win32Platform {
             let animating = windows
                 .iter()
                 .any(|w| w.visible.get() && w.window.has_active_animations());
-            let timeout = if animating {
+            if animating && !slow.is_zero() {
+                std::thread::sleep(slow);
+            }
+            timeout = if animating {
                 8
             } else {
                 slint::platform::duration_until_next_timer_update()
@@ -1024,7 +1083,7 @@ impl Platform for Win32Platform {
     }
 
     fn duration_since_start(&self) -> std::time::Duration {
-        self.inner.start.elapsed()
+        self.inner.now()
     }
 
     fn set_clipboard_text(&self, text: &str, _clipboard: Clipboard) {

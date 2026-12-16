@@ -63,6 +63,27 @@ pub fn now_ms() -> i64 {
         .unwrap_or(0)
 }
 
+/// Days since 1970-01-01 of a calendar date.
+pub fn day_number(year: i32, month: u32, day: u32) -> i32 {
+    // years start in March, so the leap day comes last
+    let y = if month <= 2 { year - 1 } else { year };
+    let era = y.div_euclid(400);
+    let yoe = y.rem_euclid(400);
+    let doy = (153 * ((month as i32 + 9) % 12) + 2) / 5 + day as i32 - 1;
+    era * 146_097 + yoe * 365 + yoe / 4 - yoe / 100 + doy - 719_468
+}
+
+/// The first day after `today` whose weekday is in `repeat`.
+fn next_due(repeat: u8, today: i32) -> i32 {
+    (today + 1..=today + 7)
+        .find(|d| repeat >> (d + 3).rem_euclid(7) & 1 == 1) // day 0 was a Thursday
+        .unwrap_or(today + 1)
+}
+
+fn is_zero<T: Default + PartialEq>(v: &T) -> bool {
+    *v == T::default()
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 pub struct Item {
     pub id: u64,
@@ -70,6 +91,21 @@ pub struct Item {
     #[serde(default)]
     pub detail: String,
     pub created: i64,
+    /// Weekdays the step comes back on, one bit each from Monday (1) to
+    /// Sunday (64). 0 is an ordinary step.
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub repeat: u8,
+    /// Day number from which a finished repeating step is listed again.
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub due: i32,
+}
+
+impl Item {
+    /// Listed on the card today. More than a week ahead means the clock was
+    /// wrong when the step was finished, so it counts as due.
+    pub fn is_due(&self, today: i32) -> bool {
+        self.due <= today || self.due > today + 7
+    }
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
@@ -80,6 +116,9 @@ pub struct Done {
     pub detail: String,
     pub created: i64,
     pub completed: i64,
+    /// The repeating step this completion belongs to, 0 for ordinary steps.
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub repeat_of: u64,
 }
 
 #[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
@@ -109,6 +148,16 @@ impl Topic {
     /// The most recently completed step, shown as the "Last" line.
     pub fn last_done(&self) -> Option<&Done> {
         self.history.iter().max_by_key(|d| d.completed)
+    }
+
+    /// The steps on the card today.
+    pub fn due_items(&self, today: i32) -> impl Iterator<Item = &Item> {
+        self.items.iter().filter(move |i| i.is_due(today))
+    }
+
+    /// Three ordinary steps; repeating ones do not count.
+    pub fn is_full(&self) -> bool {
+        self.items.iter().filter(|i| i.repeat == 0).count() >= ITEM_CAP
     }
 }
 
@@ -314,25 +363,51 @@ impl Data {
     }
 
     pub fn add_item(&mut self, topic: u64, text: &str, detail: &str, now: i64) -> Result<u64> {
+        self.add_repeating(topic, text, detail, 0, now)
+    }
+
+    /// Add a step that comes back on the weekdays in `repeat`. It is listed at
+    /// once, above the ordinary steps.
+    pub fn add_repeating(
+        &mut self,
+        topic: u64,
+        text: &str,
+        detail: &str,
+        repeat: u8,
+        now: i64,
+    ) -> Result<u64> {
         let text = text.trim();
         if text.is_empty() {
             return Err(Error::Invalid("step cannot be empty".into()));
         }
         let id = self.fresh_id();
         let t = self.topic_mut(topic)?;
-        if t.items.len() >= ITEM_CAP {
+        if repeat == 0 && t.is_full() {
             return Err(Error::TopicFull);
         }
-        t.items.push(Item {
-            id,
-            text: text.to_string(),
-            detail: detail.trim().to_string(),
-            created: now,
-        });
+        let at = if repeat == 0 { t.items.len() } else { 0 };
+        t.items.insert(
+            at,
+            Item {
+                id,
+                text: text.to_string(),
+                detail: detail.trim().to_string(),
+                created: now,
+                repeat,
+                due: 0,
+            },
+        );
         Ok(id)
     }
 
-    pub fn edit_item(&mut self, topic: u64, item: u64, text: &str, detail: &str) -> Result<()> {
+    pub fn edit_item(
+        &mut self,
+        topic: u64,
+        item: u64,
+        text: &str,
+        detail: &str,
+        repeat: u8,
+    ) -> Result<()> {
         let text = text.trim();
         if text.is_empty() {
             return Err(Error::Invalid("step cannot be empty".into()));
@@ -345,41 +420,63 @@ impl Data {
             .ok_or(Error::NoSuchItem)?;
         it.text = text.to_string();
         it.detail = detail.trim().to_string();
+        it.repeat = repeat;
         Ok(())
     }
 
-    /// Complete a step: it leaves the list and becomes the newest history entry.
-    pub fn complete_item(&mut self, topic: u64, item: u64, now: i64) -> Result<Done> {
+    /// Complete a step: it leaves the list and becomes the newest history
+    /// entry. A repeating step stays stored and is listed again when next due.
+    pub fn complete_item(&mut self, topic: u64, item: u64, now: i64, today: i32) -> Result<Done> {
+        let fresh = self.fresh_id();
         let t = self.topic_mut(topic)?;
         let idx = t
             .items
             .iter()
             .position(|i| i.id == item)
             .ok_or(Error::NoSuchItem)?;
-        let it = t.items.remove(idx);
+        let repeats = t.items[idx].repeat != 0;
+        let it = if repeats {
+            let it = &mut t.items[idx];
+            it.due = next_due(it.repeat, today);
+            it.clone()
+        } else {
+            t.items.remove(idx)
+        };
         let done = Done {
-            id: it.id,
+            id: if repeats { fresh } else { it.id },
             text: it.text,
             detail: it.detail,
             created: it.created,
             completed: now,
+            repeat_of: if repeats { it.id } else { 0 },
         };
         t.history.push(done.clone());
         Ok(done)
     }
 
     /// Undo a completion: the history entry goes back to the list at `index`
-    /// (its old place), as long as the list has room.
+    /// (its old place), as long as the list has room. A repeating step is
+    /// simply listed again.
     pub fn undo_complete(&mut self, topic: u64, done: u64, index: usize) -> Result<()> {
         let t = self.topic_mut(topic)?;
-        if t.items.len() >= ITEM_CAP {
-            return Err(Error::TopicFull);
-        }
         let pos = t
             .history
             .iter()
             .position(|d| d.id == done)
             .ok_or(Error::NoSuchItem)?;
+        let repeat_of = t.history[pos].repeat_of;
+        if repeat_of != 0 {
+            t.items
+                .iter_mut()
+                .find(|i| i.id == repeat_of)
+                .ok_or(Error::NoSuchItem)?
+                .due = 0;
+            t.history.remove(pos);
+            return Ok(());
+        }
+        if t.is_full() {
+            return Err(Error::TopicFull);
+        }
         let d = t.history.remove(pos);
         let at = index.min(t.items.len());
         t.items.insert(
@@ -389,6 +486,8 @@ impl Data {
                 text: d.text,
                 detail: d.detail,
                 created: d.created,
+                repeat: 0,
+                due: 0,
             },
         );
         Ok(())
@@ -451,7 +550,15 @@ pub fn migrate(value: serde_json::Value) -> Result<Data> {
     data.settings = data.settings.sanitised();
     for t in &mut data.topics {
         t.colour = normalise_colour(&t.colour).unwrap_or_else(|| PALETTE[0].to_string());
-        if t.items.len() > ITEM_CAP {
+        for i in &mut t.items {
+            i.repeat &= 127;
+            if i.repeat == 0 {
+                i.due = 0;
+            }
+        }
+        // only the pre-release layout could hold more; since then a fourth step
+        // is a repeating one that was made ordinary, and it stays
+        if schema == 0 && t.items.len() > ITEM_CAP {
             let extra = t.items.split_off(ITEM_CAP);
             // keep every step: the overflow is treated as done so nothing is dropped
             let now = now_ms();
@@ -461,6 +568,7 @@ pub fn migrate(value: serde_json::Value) -> Result<Data> {
                 detail: i.detail,
                 created: i.created,
                 completed: now,
+                repeat_of: 0,
             }));
         }
     }
@@ -736,7 +844,7 @@ mod tests {
         let a = d.add_item(t, "a", "", 1).unwrap();
         let b = d.add_item(t, "b", "detail", 2).unwrap();
         let c = d.add_item(t, "c", "", 3).unwrap();
-        let done = d.complete_item(t, b, 100).unwrap();
+        let done = d.complete_item(t, b, 100, 0).unwrap();
         assert_eq!(done.completed, 100);
         assert_eq!(
             d.topics[0].items.iter().map(|i| i.id).collect::<Vec<_>>(),
@@ -759,7 +867,7 @@ mod tests {
         let ids: Vec<u64> = (0..3)
             .map(|i| d.add_item(t, &format!("{i}"), "", 1).unwrap())
             .collect();
-        d.complete_item(t, ids[0], 5).unwrap();
+        d.complete_item(t, ids[0], 5, 0).unwrap();
         d.add_item(t, "new", "", 6).unwrap();
         assert!(matches!(
             d.undo_complete(t, ids[0], 0),
@@ -780,11 +888,11 @@ mod tests {
             d.topics[0].items.iter().map(|i| i.id).collect::<Vec<_>>(),
             [c, a, b]
         );
-        d.edit_item(t, a, " A ", " more ").unwrap();
+        d.edit_item(t, a, " A ", " more ", 0).unwrap();
         assert_eq!(d.topics[0].items[1].text, "A");
         assert_eq!(d.topics[0].items[1].detail, "more");
         assert!(matches!(
-            d.edit_item(t, 999, "x", ""),
+            d.edit_item(t, 999, "x", "", 0),
             Err(Error::NoSuchItem)
         ));
     }
@@ -794,7 +902,7 @@ mod tests {
         let mut d = data();
         let t = d.topics[1].id;
         let a = d.add_item(t, "a", "", 1).unwrap();
-        d.complete_item(t, a, 2).unwrap();
+        d.complete_item(t, a, 2, 0).unwrap();
         d.set_note(t, "ideas\n").unwrap();
         d.archive_topic(t).unwrap();
         assert_eq!(d.active_topics().count(), 2);
@@ -826,11 +934,11 @@ mod tests {
         let t2 = d.topics[2].id;
         let now = 100 * WEEK_MS;
         let a = d.add_item(t2, "old", "", 1).unwrap();
-        d.complete_item(t2, a, now - WEEK_MS - 1).unwrap();
+        d.complete_item(t2, a, now - WEEK_MS - 1, 0).unwrap();
         let b = d.add_item(t0, "b", "", 1).unwrap();
-        d.complete_item(t0, b, now - 1000).unwrap();
+        d.complete_item(t0, b, now - 1000, 0).unwrap();
         let c = d.add_item(t0, "c", "", 1).unwrap();
-        d.complete_item(t0, c, now - 10).unwrap();
+        d.complete_item(t0, c, now - 10, 0).unwrap();
         let week = d.done_this_week(now);
         assert_eq!(week.len(), 1);
         assert_eq!(week[0].0.id, t0);
@@ -934,6 +1042,99 @@ mod tests {
         assert_eq!(d.settings.volume, 40);
         assert_eq!(d.settings.celebration, Celebration::Normal);
         assert_eq!(d.next_id, 3);
+    }
+
+    // 2026-12-16, a Wednesday
+    const WED: i32 = 20_803;
+    const MON_AND_WED: u8 = 1 | 4;
+
+    #[test]
+    fn day_numbers_match_the_calendar() {
+        assert_eq!(day_number(1970, 1, 1), 0);
+        assert_eq!(day_number(2000, 3, 1), 11_017);
+        assert_eq!(day_number(2026, 12, 16), WED);
+        assert_eq!(day_number(2028, 3, 1) - day_number(2028, 2, 28), 2);
+        assert_eq!(day_number(2027, 1, 1) - day_number(2026, 12, 31), 1);
+    }
+
+    #[test]
+    fn next_due_finds_the_next_chosen_weekday() {
+        assert_eq!(next_due(127, WED), WED + 1);
+        assert_eq!(next_due(4, WED), WED + 7, "weekly on the same day");
+        assert_eq!(next_due(MON_AND_WED, WED), WED + 5, "Monday comes first");
+        assert_eq!(next_due(64, WED), WED + 4, "Sunday");
+    }
+
+    #[test]
+    fn repeating_step_comes_back_once() {
+        let mut d = data();
+        let t = d.topics[0].id;
+        let a = d.add_repeating(t, "stretch", "", 127, 1).unwrap();
+        let listed = |d: &Data, day| d.topics[0].due_items(day).count();
+        assert_eq!(listed(&d, WED), 1);
+        // left undone for days it is still one step
+        assert_eq!(listed(&d, WED + 3), 1);
+        d.complete_item(t, a, 10, WED).unwrap();
+        assert_eq!(listed(&d, WED), 0);
+        assert_eq!(listed(&d, WED + 1), 1);
+        d.complete_item(t, a, 20, WED + 1).unwrap();
+        assert_eq!(listed(&d, WED + 1), 0);
+        let h = &d.topics[0].history;
+        assert_eq!(h.len(), 2);
+        assert_ne!(h[0].id, h[1].id);
+        // a clock set back by weeks does not hide it until then
+        assert_eq!(listed(&d, WED - 30), 1);
+    }
+
+    #[test]
+    fn repeating_steps_sit_on_top_and_do_not_count() {
+        let mut d = data();
+        let t = d.topics[0].id;
+        for i in 0..3 {
+            d.add_item(t, &format!("{i}"), "", 1).unwrap();
+        }
+        let a = d.add_repeating(t, "a", "", 1, 1).unwrap();
+        let b = d.add_repeating(t, "b", "", 1, 1).unwrap();
+        assert_eq!(d.topics[0].items.len(), 5);
+        assert_eq!(d.topics[0].items[0].id, b);
+        assert!(matches!(
+            d.add_item(t, "four", "", 1),
+            Err(Error::TopicFull)
+        ));
+        // made ordinary it stays, also through a save and load
+        d.edit_item(t, a, "a", "", 0).unwrap();
+        let back = migrate(serde_json::to_value(&d).unwrap()).unwrap();
+        assert_eq!(back, d);
+    }
+
+    #[test]
+    fn undo_lists_a_repeating_step_again() {
+        let mut d = data();
+        let t = d.topics[0].id;
+        let a = d.add_repeating(t, "a", "x", 4, 1).unwrap();
+        for i in 0..3 {
+            d.add_item(t, &format!("{i}"), "", 1).unwrap();
+        }
+        let before = d.topics[0].clone();
+        let done = d.complete_item(t, a, 10, WED).unwrap();
+        d.undo_complete(t, done.id, 0).unwrap();
+        assert_eq!(d.topics[0], before);
+    }
+
+    #[test]
+    fn files_without_repeats_load_and_are_written_the_same() {
+        let v: serde_json::Value = serde_json::from_str(
+            r##"{"schema":2,"next_id":4,"topics":[{"id":1,"title":"A","colour":"#aabbcc",
+                "items":[{"id":2,"text":"x","detail":"","created":5}],
+                "history":[{"id":3,"text":"y","detail":"","created":5,"completed":6}]}],"settings":{}}"##,
+        )
+        .unwrap();
+        let d = migrate(v.clone()).unwrap();
+        assert_eq!(d.topics[0].items[0].repeat, 0);
+        let out = serde_json::to_value(&d).unwrap();
+        for k in ["items", "history"] {
+            assert_eq!(out["topics"][0][k], v["topics"][0][k]);
+        }
     }
 
     #[test]

@@ -6,7 +6,7 @@ use crate::TopicWindow;
 use slint::{ComponentHandle, Timer, TimerMode, Weak};
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 #[derive(Clone, Copy)]
 pub struct Timing {
@@ -28,8 +28,60 @@ fn after(d: Duration, f: impl FnOnce() + 'static) {
     Timer::single_shot(d, f);
 }
 
-/// Fade and rise the windows in, 60 ms apart, then run the light-up.
-pub fn boot(windows: Vec<Weak<TopicWindow>>, t: Timing, on_done: impl FnOnce() + 'static) {
+/// Ask `ready` every `every` until it agrees, then go on.
+fn when(
+    mut ready: impl FnMut() -> bool + 'static,
+    every: Duration,
+    then: impl FnOnce() + 'static,
+) {
+    if ready() {
+        then()
+    } else {
+        after(every, move || when(ready, every, then));
+    }
+}
+
+/// How long a login start waits at most, for the desktop and again for calm.
+const PATIENCE: Duration = Duration::from_secs(60);
+const PROBE: Duration = Duration::from_millis(500);
+
+/// Right after a login there may be no desktop to draw on yet.
+pub fn when_desktop_ready(then: impl FnOnce() + 'static) {
+    let start = Instant::now();
+    when(
+        move || crate::win::desktop_ready() || start.elapsed() > PATIENCE,
+        Duration::from_millis(100),
+        then,
+    );
+}
+
+/// Wait until the PC has been calm for three seconds in a row.
+pub fn when_settled(then: impl FnOnce() + 'static) {
+    let start = Instant::now();
+    let (mut asked, mut cpu, mut row) = (start, crate::win::cpu_times(), 0);
+    when(
+        move || {
+            let late = asked.elapsed().saturating_sub(PROBE);
+            let now = crate::win::cpu_times();
+            let (idle, total) = (now.0 - cpu.0, now.1 - cpu.1);
+            (asked, cpu) = (Instant::now(), now);
+            row = if calm(idle, total, late) { row + 1 } else { 0 };
+            crate::trace(|| format!("settling idle={idle} of {total} late={late:?} row={row}"));
+            row >= 6 || start.elapsed() > PATIENCE
+        },
+        PROBE,
+        then,
+    );
+}
+
+// Mostly idle, and quick enough to answer a timer on time.
+fn calm(idle: u64, total: u64, late: Duration) -> bool {
+    total > 0 && idle * 10 >= total * 6 && late < Duration::from_millis(100)
+}
+
+/// Fade and rise the windows in, 60 ms apart, then go on with `then`.
+pub fn appear(windows: &[Weak<TopicWindow>], t: Timing, then: impl FnOnce() + 'static) {
+    crate::platform::steady(true);
     let gap = t.d(60);
     for (i, w) in windows.iter().enumerate() {
         let w = w.clone();
@@ -40,13 +92,21 @@ pub fn boot(windows: Vec<Weak<TopicWindow>>, t: Timing, on_done: impl FnOnce() +
         });
     }
     let total = gap * windows.len() as u32 + t.d(220);
-    after(total, move || light_up(windows, t, on_done));
+    after(total, move || {
+        crate::platform::steady(false);
+        then();
+    });
 }
 
 /// Border trace then title glow, one window at a time, then a shared dim.
 /// The halos are blurred on worker threads first; the trace starts when
 /// every card has them.
 pub fn light_up(windows: Vec<Weak<TopicWindow>>, t: Timing, on_done: impl FnOnce() + 'static) {
+    crate::platform::steady(true);
+    let on_done = move || {
+        crate::platform::steady(false);
+        on_done();
+    };
     let alive: Vec<TopicWindow> = windows.iter().filter_map(|w| w.upgrade()).collect();
     for w in &alive {
         w.set_dimming(true);
@@ -115,4 +175,18 @@ pub fn minute_timer(f: impl FnMut() + 'static) -> Timer {
     let timer = Timer::default();
     timer.start(TimerMode::Repeated, Duration::from_secs(60), f);
     timer
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn calm_needs_idle_cores_and_timers_on_time() {
+        let ms = Duration::from_millis;
+        assert!(calm(70, 100, ms(5)));
+        assert!(!calm(40, 100, ms(5)), "busy");
+        assert!(!calm(95, 100, ms(300)), "idle but stalling");
+        assert!(!calm(0, 0, ms(0)), "nothing measured yet");
+    }
 }

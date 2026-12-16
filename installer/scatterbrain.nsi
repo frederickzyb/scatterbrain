@@ -8,7 +8,7 @@ ManifestDPIAware true
 !define NAME "Scatterbrain"
 ; CI passes /DVERSION= from app/Cargo.toml so the installer name matches the build
 !ifndef VERSION
-  !define VERSION "1.3.0"
+  !define VERSION "1.4.0"
 !endif
 !define EXE "scatterbrain.exe"
 !define UNINST_KEY "Software\Microsoft\Windows\CurrentVersion\Uninstall\${NAME}"
@@ -82,8 +82,8 @@ FunctionEnd
 
 Section "Install"
   SetOutPath "$INSTDIR"
-  ; Upgrades run over the old files. The data file and the autostart entry are
-  ; never touched here.
+  ; Upgrades run over the old files. The data file is never touched here, and
+  ; the app sets up its own start at login.
   Call CloseApp
   File "..\target\release\${EXE}"
   File "..\app\assets\fonts\OFL.txt"
@@ -117,6 +117,10 @@ Section "Uninstall"
   Delete "$INSTDIR\uninstall.exe"
   RMDir "$INSTDIR"
   Delete "$SMPROGRAMS\${NAME}.lnk"
+  ; the app starts through a task, or the Run key where Windows refuses that
+  ReadEnvStr $0 USERNAME
+  nsExec::Exec 'schtasks /delete /tn "${NAME}-$0" /f'
+  Pop $0
   DeleteRegValue HKCU "Software\Microsoft\Windows\CurrentVersion\Run" "${NAME}"
   DeleteRegKey HKCU "${UNINST_KEY}"
 SectionEnd
