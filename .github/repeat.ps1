@@ -13,6 +13,12 @@ $trace = Join-Path $dir "trace.txt"
 function Work { Pause 600; (Get-Content $json -Raw | ConvertFrom-Json).topics[0] }
 function Expect($what, $want, $got) { if ("$want" -ne "$got") { Shot "failed"; throw "$what is '$got', expected '$want'" }; Write-Host "$what ok: $got" }
 function Quit { Start-Process $exe -ArgumentList "--quit" -Wait; for ($i = 0; (App) -and $i -lt 50; $i++) { Pause 100 }; if (App) { throw "the app did not quit" } }
+# the first file dialog of a session takes its time
+function Dialog($title) {
+  $sw = [Diagnostics.Stopwatch]::StartNew()
+  while ([W]::FindWindow("#32770", $title) -eq [IntPtr]::Zero) { if ($sw.Elapsed.TotalSeconds -gt 40) { Shot "failed"; throw "no '$title' dialog" }; Pause 200 }
+  Write-Host ("the '$title' dialog came after {0:n1} s" -f $sw.Elapsed.TotalSeconds); Pause 1500
+}
 # the runner has animations off, which would turn the intro into plain fades
 [void][W]::SystemParametersInfo(0x1043, 0, [IntPtr]1, 0)
 
@@ -98,13 +104,13 @@ try {
   $copy = Join-Path $env:USERPROFILE "copy.json"; Remove-Item $copy -ErrorAction SilentlyContinue
   Start-Process $exe -ArgumentList "--settings"; Pause 1500
   $r = New-Object W+RECT; [void][W]::GetWindowRect([W]::FindWindow("Scatterbrain", "Scatterbrain settings"), [ref]$r)
-  Click ($r.L + 296) ($r.T + 61); Click ($r.L + 64) ($r.T + 208); Pause 2500
+  Click ($r.L + 296) ($r.T + 61); Click ($r.L + 64) ($r.T + 208); Dialog "Save As"
   Keys "^a"; Keys $copy; Shot "10-export"; Keys "{ENTER}"; Pause 1500
   $exported = (Get-Content $copy -Raw | ConvertFrom-Json).topics[0].items | ConvertTo-Json -Compress
   Expect "exported steps" ((Work).items | ConvertTo-Json -Compress) $exported
   Click $cx (RowY 0); Keys "{DELETE}"; Pause 900
   Expect "history before import" 6 (Work).history.Count
-  Click ($r.L + 170) ($r.T + 208); Pause 2500; Keys $copy; Keys "{ENTER}"; Pause 1500; Shot "11-import"
+  Click ($r.L + 170) ($r.T + 208); Dialog "Open"; Keys $copy; Keys "{ENTER}"; Pause 1500; Shot "11-import"
   Click ($r.L + 86) ($r.T + 345); Pause 2500; Shot "12-imported"
   Expect "history after import" 5 (Work).history.Count
   Expect "imported steps" $exported ((Work).items | ConvertTo-Json -Compress)
