@@ -89,7 +89,8 @@ pub enum WindowKind {
 /// Z-order policy enforced in WM_WINDOWPOSCHANGING.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum ZMode {
-    Bottom,
+    /// Stays where the app put it, whatever Windows asks for.
+    Pinned,
     Free,
 }
 
@@ -603,11 +604,10 @@ impl Win32Window {
                 Some(0)
             }
             WM_WINDOWPOSCHANGING => {
-                if self.z_mode.get() == ZMode::Bottom {
+                // a click would raise the card over other windows
+                if self.z_mode.get() == ZMode::Pinned {
                     let wp = unsafe { &mut *(lparam as *mut WINDOWPOS) };
-                    if wp.flags & SWP_NOZORDER == 0 {
-                        wp.hwndInsertAfter = HWND_BOTTOM;
-                    }
+                    wp.flags |= SWP_NOZORDER;
                 }
                 None
             }

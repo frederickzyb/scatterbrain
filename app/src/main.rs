@@ -298,8 +298,8 @@ impl App {
                 if self.desktop_raised {
                     a.set_z(HWND_TOP);
                 } else {
-                    a.z_mode.set(ZMode::Bottom);
                     a.set_z(HWND_BOTTOM);
+                    a.z_mode.set(ZMode::Pinned);
                 }
             } else {
                 a.z_mode.set(ZMode::Free);

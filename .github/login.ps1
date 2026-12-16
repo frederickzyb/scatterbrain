@@ -51,7 +51,7 @@ function Logout {
 # run a script inside the user's session, with the user's own rights
 function AsUser([string]$Script) {
   Remove-Item "$share\step.*" -ErrorAction SilentlyContinue
-  Set-Content "$share\step.ps1" "`$ErrorActionPreference = 'Stop'`ntry { $Script } catch { `"failed: `$_`" } *>&1 | Out-File $share\step.txt -Encoding utf8`nNew-Item $share\step.done"
+  Set-Content "$share\step.ps1" "`$ErrorActionPreference = 'Stop'`n& { try { $Script } catch { `"failed: `$_`" } } *>&1 | Out-File $share\step.txt -Encoding utf8`nNew-Item $share\step.done"
   $a = New-ScheduledTaskAction -Execute powershell.exe -Argument "-ExecutionPolicy Bypass -WindowStyle Hidden -File $share\step.ps1"
   Register-ScheduledTask -TaskName logintest -Action $a -Principal (New-ScheduledTaskPrincipal -UserId $user -LogonType Interactive) -Force | Out-Null
   Start-ScheduledTask -TaskName logintest
