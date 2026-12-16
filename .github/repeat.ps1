@@ -111,7 +111,7 @@ try {
   Click $cx (RowY 0); Keys "{DELETE}"; Pause 900
   Expect "history before import" 6 (Work).history.Count
   Click ($r.L + 170) ($r.T + 208); Dialog "Open"; Keys $copy; Keys "{ENTER}"; Pause 1500; Shot "11-import"
-  Click ($r.L + 86) ($r.T + 345); Pause 2500; Shot "12-imported"
+  Click ($r.L + 84) ($r.T + 309); Pause 2500; Shot "12-imported"
   Expect "history after import" 5 (Work).history.Count
   Expect "imported steps" $exported ((Work).items | ConvertTo-Json -Compress)
 } finally {
