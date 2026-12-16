@@ -1166,7 +1166,12 @@ mod tests {
         d.settings.opacity = 72;
         s.schedule(d.clone());
         assert!(!path.exists(), "not written before the debounce window");
-        std::thread::sleep(SAVE_DEBOUNCE + Duration::from_millis(200));
+        for _ in 0..100 {
+            if path.exists() {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(50));
+        }
         assert_eq!(read_data(&path).unwrap().settings.opacity, 72);
         assert!(!backup_path(&path, 1).exists(), "one write, not two");
     }

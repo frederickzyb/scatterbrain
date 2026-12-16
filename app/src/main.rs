@@ -266,6 +266,19 @@ impl App {
         self.apply_layer();
     }
 
+    /// The card windows, the lowest on the screen first. Stacked in this order
+    /// a card that opens an editor or a detail covers the one below it and is
+    /// never covered by it.
+    fn cards_from_below(&self) -> Vec<Rc<platform::Win32Window>> {
+        let mut cards: Vec<_> = self
+            .data
+            .active_topics()
+            .filter_map(|t| platform::adapter_of(self.windows.get(&t.id)?.window()))
+            .collect();
+        cards.sort_by_key(|a| std::cmp::Reverse(a.outer_rect().top));
+        cards
+    }
+
     /// On desktop: pinned to the bottom of the z-order, or just above the
     /// desktop while "Show desktop" has raised it. On top: topmost.
     fn apply_layer(&self) {
@@ -273,12 +286,12 @@ impl App {
             return;
         }
         let bottom = self.data.settings.layer == sb::Layer::Desktop;
-        // topic order, so the stacking is the same every time
-        let ids: Vec<u64> = self.data.active_topics().map(|t| t.id).collect();
-        for w in ids.iter().filter_map(|id| self.windows.get(id)) {
-            let Some(a) = platform::adapter_of(w.window()) else {
-                continue;
-            };
+        let mut cards = self.cards_from_below();
+        if bottom && !self.desktop_raised {
+            // each one goes below the others, so the highest card is set first
+            cards.reverse();
+        }
+        for a in cards {
             if bottom {
                 a.z_mode.set(ZMode::Free);
                 a.set_z(HWND_NOTOPMOST);
@@ -486,18 +499,12 @@ impl App {
     /// Raise every card above everything while one of them has focus.
     fn raise_all(&mut self) {
         self.raised = true;
-        let mut first = None;
-        for id in self.data.active_topics().map(|t| t.id) {
-            let Some(w) = self.windows.get(&id) else {
-                continue;
-            };
-            if let Some(a) = platform::adapter_of(w.window()) {
-                a.z_mode.set(ZMode::Free);
-                a.set_z(HWND_TOPMOST);
-                first.get_or_insert(a);
-            }
+        let cards = self.cards_from_below();
+        for a in &cards {
+            a.z_mode.set(ZMode::Free);
+            a.set_z(HWND_TOPMOST);
         }
-        if let Some(a) = first {
+        if let Some(a) = cards.last() {
             a.focus();
         }
     }
@@ -1550,6 +1557,7 @@ fn handle_event(app: &Shared, ev: AppEvent) {
                     }
                 }
                 a.place();
+                a.apply_layer();
             }
         }
         AppEvent::Focus(hwnd, focused) => {

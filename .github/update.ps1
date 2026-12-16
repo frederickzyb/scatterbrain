@@ -68,9 +68,11 @@ if (Test-Path (Join-Path $dir "scatterbrain.old.exe")) { throw "the running copy
 Shot "03-silent-running"
 
 # 3. silently with the app closed: nothing to close, and nothing is started
+$sw = [Diagnostics.Stopwatch]::StartNew()
 Start-Process $exe -ArgumentList "--quit" -Wait
 for ($i = 0; (App) -and $i -lt 50; $i++) { Start-Sleep -Milliseconds 200 }
 if (App) { throw "--quit did not close the app" }
+Write-Host ("quitting took {0:n1} s" -f $sw.Elapsed.TotalSeconds)
 $p = Start-Process $Installer -ArgumentList "/S" -PassThru; [void]$p.Handle; $p.WaitForExit()   # -Wait would also wait for the app the installer starts again
 if ($p.ExitCode -ne 0) { throw "silent installer with the app closed exit code $($p.ExitCode)" }
 Expect "silent update with the app closed" $new $false $data
@@ -79,6 +81,7 @@ Expect "silent update with the app closed" $new $false $data
 # release counts as an update; it downloads that release, checks it and runs it.
 # It is started by its login task, so the update also has to survive that.
 [Environment]::SetEnvironmentVariable("SCATTERBRAIN_PRETEND_VERSION", "1.0.0", "User")
+(New-Object -ComObject Shell.Application).MinimizeAll()   # the runner's console would cover the settings window
 schtasks /run /tn "Scatterbrain-$env:USERNAME"; if ($LASTEXITCODE) { throw "the login task did not start" }
 Start-Sleep -Seconds 6
 [Environment]::SetEnvironmentVariable("SCATTERBRAIN_PRETEND_VERSION", $null, "User")

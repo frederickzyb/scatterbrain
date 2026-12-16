@@ -29,7 +29,7 @@ Set-ItemProperty "HKCU:\Software\Microsoft\Terminal Server Client" Authenticatio
 cmdkey /generic:TERMSRV/127.0.0.2 /user:$env:COMPUTERNAME\$user /pass:$pass | Out-Null
 
 function UserProcess([string]$Name) {
-  Get-CimInstance Win32_Process -Filter "Name='$Name'" | Where-Object { (Invoke-CimMethod $_ GetOwner).User -eq $user } | Select-Object -First 1
+  Get-CimInstance Win32_Process -Filter "Name='$Name'" | Where-Object { (Invoke-CimMethod -InputObject $_ -MethodName GetOwner).User -eq $user } | Select-Object -First 1
 }
 function Login {
   Start-Process mstsc -ArgumentList "/v:127.0.0.2", "/w:1000", "/h:700"
