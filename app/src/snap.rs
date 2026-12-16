@@ -109,7 +109,7 @@ pub fn make_room(slots: &[Rect], heights: &[i32], areas: &[Rect], gap: i32) -> V
             && b.left < a.right
             && a.top + a.height() * 168 / 200 <= b.top
             && screen(a) == screen(b))
-            .then(|| gap.min(b.top - a.bottom))
+        .then(|| gap.min(b.top - a.bottom))
     };
     for (n, &j) in order.iter().enumerate() {
         for &i in &order[..n] {
