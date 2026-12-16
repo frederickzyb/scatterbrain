@@ -115,23 +115,35 @@ fn task_name() -> String {
     format!("Scatterbrain-{}", env("USERNAME"))
 }
 
-// Runs schtasks without a console window; true when it succeeded.
-fn schtasks(args: &[&str]) -> bool {
+// Runs schtasks without a console window; what it printed, if it succeeded.
+fn schtasks(args: &[&str]) -> Option<String> {
     use std::os::windows::process::CommandExt;
     const CREATE_NO_WINDOW: u32 = 0x0800_0000;
     std::process::Command::new(format!(r"{}\System32\schtasks.exe", env("SystemRoot")))
         .args(args)
         .creation_flags(CREATE_NO_WINDOW)
         .output()
-        .is_ok_and(|o| o.status.success())
+        .ok()
+        .filter(|o| o.status.success())
+        .map(|o| String::from_utf8_lossy(&o.stdout).into_owned())
+}
+
+fn escape(s: &str) -> String {
+    s.replace('&', "&amp;").replace('<', "&lt;")
+}
+
+// The task exists and starts this copy. schtasks prints in the console's code
+// page, so a path with other letters cannot be compared and counts as right.
+fn task_is_ours(exe: &str) -> bool {
+    schtasks(&["/query", "/tn", &task_name(), "/xml"])
+        .is_some_and(|xml| !exe.is_ascii() || xml.contains(&escape(exe)))
 }
 
 /// A task that starts the app when this user logs in. Explorer holds back the
 /// programs in the Run key for a while after login, Task Scheduler does not.
 /// A trigger for one's own logon needs no admin rights.
 fn task_xml(exe: &str, user: &str) -> String {
-    let esc = |s: &str| s.replace('&', "&amp;").replace('<', "&lt;");
-    let (exe, user) = (esc(exe), esc(user));
+    let (exe, user) = (escape(exe), escape(user));
     // priority 5 is normal, the default for tasks is below normal
     format!(
         r#"<?xml version="1.0" encoding="UTF-16"?>
@@ -162,7 +174,7 @@ fn create_task(exe: &str) -> bool {
         .collect();
     let path = file.display().to_string();
     let ok = std::fs::write(&file, bytes).is_ok()
-        && schtasks(&["/create", "/tn", &task_name(), "/xml", &path, "/f"]);
+        && schtasks(&["/create", "/tn", &task_name(), "/xml", &path, "/f"]).is_some();
     std::fs::remove_file(&file).ok();
     ok
 }
@@ -188,7 +200,7 @@ fn apply_autostart(on: bool) -> std::io::Result<()> {
     use winreg::enums::HKEY_CURRENT_USER;
     use winreg::RegKey;
     let exe = std::env::current_exe()?.display().to_string();
-    let task = on && (schtasks(&["/query", "/tn", &task_name()]) || create_task(&exe));
+    let task = on && (task_is_ours(&exe) || create_task(&exe));
     crate::trace(|| format!("autostart wanted={on} task={task}"));
     if !on {
         schtasks(&["/delete", "/tn", &task_name(), "/f"]);

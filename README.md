@@ -14,10 +14,10 @@ Open Settings from the tray icon, go to About, click Check for updates and then 
 
 ## Use
 
-Type a step into a card and press Enter. A card holds three steps, no more.
+Type a step into a card and press Enter. A card holds three ordinary steps, no more.
 Hover a step to read its detail. Add a detail with Shift+Enter or the plus.
 Swipe a step left or right to finish it, and a glockenspiel note plays. Each card has its own chord, drawn afresh after a few quiet minutes. Undo appears for a few seconds. The sound and the finishing effects can be turned down or off under Behaviour in Settings.
-For a step that comes back, open the detail line and pick Daily or the days of the week. It shows a small circular arrow and returns on the next chosen day after you finish it. These steps come on top of the three, the card grows to fit them, and one you have not finished is never listed twice. Double click a step to change its days later.
+For a step that comes back, open the detail line and pick Daily or the days of the week. It shows a small circular arrow and returns on the next chosen day after you finish it. These steps come on top of the three, the card grows to fit them, and one you have not finished is never listed twice. Double click a step to change its days, or clear them to stop the repeat.
 Click the pen in a card's corner for a free note. Hover the pen to read it.
 Right click the tray icon for settings, more cards, and what you finished this week.
 

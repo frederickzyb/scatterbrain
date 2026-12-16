@@ -412,12 +412,16 @@ impl Data {
         if text.is_empty() {
             return Err(Error::Invalid("step cannot be empty".into()));
         }
-        let it = self
-            .topic_mut(topic)?
+        let t = self.topic_mut(topic)?;
+        let full = t.is_full();
+        let it = t
             .items
             .iter_mut()
             .find(|i| i.id == item)
             .ok_or(Error::NoSuchItem)?;
+        if full && it.repeat != 0 && repeat == 0 {
+            return Err(Error::TopicFull);
+        }
         it.text = text.to_string();
         it.detail = detail.trim().to_string();
         it.repeat = repeat;
@@ -556,8 +560,7 @@ pub fn migrate(value: serde_json::Value) -> Result<Data> {
                 i.due = 0;
             }
         }
-        // only the pre-release layout could hold more; since then a fourth step
-        // is a repeating one that was made ordinary, and it stays
+        // only the pre-release layout could hold more
         if schema == 0 && t.items.len() > ITEM_CAP {
             let extra = t.items.split_off(ITEM_CAP);
             // keep every step: the overflow is treated as done so nothing is dropped
@@ -1101,7 +1104,13 @@ mod tests {
             d.add_item(t, "four", "", 1),
             Err(Error::TopicFull)
         ));
-        // made ordinary it stays, also through a save and load
+        // it can only become an ordinary step when there is room
+        assert!(matches!(
+            d.edit_item(t, a, "a", "", 0),
+            Err(Error::TopicFull)
+        ));
+        let first = d.topics[0].items[2].id;
+        d.complete_item(t, first, 5, WED).unwrap();
         d.edit_item(t, a, "a", "", 0).unwrap();
         let back = migrate(serde_json::to_value(&d).unwrap()).unwrap();
         assert_eq!(back, d);

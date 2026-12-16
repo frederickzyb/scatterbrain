@@ -89,10 +89,11 @@ pub fn make_room(slots: &[Rect], heights: &[i32], areas: &[Rect], gap: i32) -> V
     let mut tops: Vec<i32> = slots.iter().map(|s| s.top).collect();
     let mut order: Vec<usize> = (0..slots.len()).collect();
     order.sort_by_key(|&i| slots[i].top);
+    let screen = |s: &Rect| areas.iter().position(|a| a.intersects(s));
     // the space to keep between `a` and a card below it in the same column
     let between = |a: usize, b: usize| {
         let (a, b) = (&slots[a], &slots[b]);
-        (a.left < b.right && b.left < a.right && a.bottom <= b.top)
+        (a.left < b.right && b.left < a.right && a.bottom <= b.top && screen(a) == screen(b))
             .then(|| gap.min(b.top - a.bottom))
     };
     for (n, &j) in order.iter().enumerate() {
@@ -103,7 +104,7 @@ pub fn make_room(slots: &[Rect], heights: &[i32], areas: &[Rect], gap: i32) -> V
         }
     }
     for (n, &i) in order.iter().enumerate().rev() {
-        let area = areas.iter().find(|a| a.intersects(&slots[i]));
+        let area = screen(&slots[i]).map(|n| areas[n]);
         let mut limit = area
             .filter(|a| slots[i].bottom <= a.bottom)
             .map_or(i32::MAX, |a| a.bottom);
@@ -149,6 +150,17 @@ mod tests {
         c[1].left = 600;
         c[1].right = 848;
         assert_eq!(make_room(&c, &[240, 200, 200], &[AREA], 8), [8, 216, 100]);
+    }
+
+    #[test]
+    fn a_grown_card_leaves_the_monitor_below_alone() {
+        let below = Rect {
+            top: 1040,
+            bottom: 2080,
+            ..AREA
+        };
+        let c = column(&[832, 1048]);
+        assert_eq!(make_room(&c, &[248, 200], &[AREA, below], 8), [792, 1048]);
     }
 
     #[test]

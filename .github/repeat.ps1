@@ -95,7 +95,7 @@ try {
   Expect "finished again after undo" "Water the plants" ((Work).history.text | Select-Object -Last 1)
 
   # ---- export, change, import ----
-  $copy = Join-Path $env:TEMP "copy.json"; Remove-Item $copy -ErrorAction SilentlyContinue
+  $copy = Join-Path $env:USERPROFILE "copy.json"; Remove-Item $copy -ErrorAction SilentlyContinue
   Start-Process $exe -ArgumentList "--settings"; Pause 1500
   $r = New-Object W+RECT; [void][W]::GetWindowRect([W]::FindWindow("Scatterbrain", "Scatterbrain settings"), [ref]$r)
   Click ($r.L + 296) ($r.T + 61); Click ($r.L + 64) ($r.T + 208); Pause 2500

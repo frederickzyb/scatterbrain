@@ -613,6 +613,10 @@ impl Win32Window {
             }
             WM_SETTINGCHANGE | WM_THEMECHANGED => {
                 push_event(AppEvent::SettingsChanged);
+                // the taskbar appeared, moved or changed its size
+                if msg == WM_SETTINGCHANGE && wparam == SPI_SETWORKAREA as usize {
+                    push_event(AppEvent::DisplayChanged);
+                }
                 None
             }
             WM_DISPLAYCHANGE => {

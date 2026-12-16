@@ -522,6 +522,8 @@ impl App {
     }
 
     fn complete(&mut self, topic: u64, item: u64) {
+        // just after midnight the cards may still show yesterday
+        self.new_day();
         let index = self
             .data
             .topic(topic)
@@ -813,11 +815,12 @@ fn sync_windows(app: &Shared) {
             .data
             .active_topics()
             .filter_map(|t| t.position)
-            .map(|p| win::Rect {
-                left: p.x + ins,
-                top: p.y + ins,
-                right: p.x + ins + cw,
-                bottom: p.y + ins + ch,
+            .map(|p| snap::keep_visible(p.x + ins, p.y + ins, cw, ch, &areas))
+            .map(|(left, top)| win::Rect {
+                left,
+                top,
+                right: left + cw,
+                bottom: top + ch,
             })
             .collect();
         let mut slots =
@@ -923,14 +926,15 @@ fn wire_topic(app: &Shared, id: u64, w: &TopicWindow) {
     let a = app.clone();
     w.on_edit(move |item, t, d, repeat| {
         let mut app = a.borrow_mut();
-        if app
+        let saved = app
             .data
             .edit_item(id, item as u64, &t, &d, repeat as u8)
-            .is_ok()
-        {
+            .is_ok();
+        if saved {
             app.save();
             app.bind_topic(id);
         }
+        saved
     });
 
     let a = app.clone();
@@ -1507,6 +1511,13 @@ fn handle_event(app: &Shared, ev: AppEvent) {
                 return;
             };
             let r = ad.outer_rect();
+            // a click with an unsteady hand is not a drag, and snapping would make it one
+            if (r.left, r.top) == d.origin
+                && (x - d.cursor.0).abs() < 4
+                && (y - d.cursor.1).abs() < 4
+            {
+                return;
+            }
             let (ins, cw, ch) = a.card_box();
             let nx = d.origin.0 + (x - d.cursor.0);
             let ny = d.origin.1 + (y - d.cursor.1);
@@ -1605,7 +1616,11 @@ fn handle_event(app: &Shared, ev: AppEvent) {
                 a.apply_settings();
             }
         }
-        AppEvent::DisplayChanged => sync_windows(app),
+        AppEvent::DisplayChanged => {
+            let a = app.borrow();
+            a.place();
+            a.apply_layer();
+        }
     }
 }
 
