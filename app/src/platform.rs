@@ -807,14 +807,16 @@ impl Inner {
         if self.steady.get() > 0 {
             self.clock.get()
         } else {
-            self.start.elapsed() - self.skipped.get()
+            self.start.elapsed().saturating_sub(self.skipped.get())
         }
     }
 
     /// Advance the steady clock after a loop pass that meant to wait `waited`.
     fn step(&self, waited: Duration) {
-        let real = self.stepped.replace(Instant::now()).elapsed();
-        self.clock.set(self.clock.get() + real.min(waited + MAX_STEP));
+        let now = Instant::now();
+        let real = now - self.stepped.replace(now);
+        self.clock
+            .set(self.clock.get() + real.min(waited + MAX_STEP));
     }
 }
 
@@ -831,7 +833,8 @@ pub fn steady(on: bool) {
         } else {
             i.steady.set(i.steady.get() - 1);
             if i.steady.get() == 0 {
-                i.skipped.set(i.start.elapsed() - i.clock.get());
+                i.skipped
+                    .set(i.start.elapsed().saturating_sub(i.clock.get()));
             }
         }
     });

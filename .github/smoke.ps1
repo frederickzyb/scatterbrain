@@ -125,7 +125,6 @@ Write-Host ("closed dialogs: " + [Win]::CloseDialogs())
 Start-Sleep -Seconds 1
 
 New-Item -ItemType File -Force (Join-Path $dir "trace.on") | Out-Null
-Write-Host "---- Run key before first start ----"; reg query HKCU\Software\Microsoft\Windows\CurrentVersion\Run | Write-Host
 # the runner has client area animations off, which would turn the intro into plain fades
 [Win]::SystemParametersInfo(0x1043, 0, [IntPtr]1, 0) | Out-Null
 Start-Process -FilePath $exe
@@ -330,9 +329,10 @@ Get-ChildItem $dir | Select-Object Name, Length | Format-Table | Out-String | Wr
 
 # ---- upgrade in place: run the installer again while the app is running ----
 Pause 1500   # let the debounced save land
-Write-Host "---- Run key ----"; reg query HKCU\Software\Microsoft\Windows\CurrentVersion\Run | Write-Host
 $before = (Get-Content $json -Raw | ConvertFrom-Json)
-$autostartBefore = (Get-ItemProperty "HKCU:\Software\Microsoft\Windows\CurrentVersion\Run" -ErrorAction SilentlyContinue).Scatterbrain
+$task = "Scatterbrain-$env:USERNAME"
+function Autostart { (schtasks /query /tn $task /xml 2>$null) -join "`n" }
+$autostartBefore = Autostart
 $un = Join-Path $dir "uninstall.exe"
 $unBefore = (Get-Item $un).LastWriteTimeUtc   # the exe keeps its build time, the uninstaller is written fresh
 $oldPid = (Get-Process scatterbrain).Id
@@ -345,7 +345,7 @@ if ($new.Id -eq $oldPid) { throw "the old copy was not replaced" }
 if (Test-Path (Join-Path $dir "scatterbrain.old.exe")) { throw "the running copy did not close in time and had to be moved aside" }
 if ((Get-Item $un).LastWriteTimeUtc -le $unBefore) { throw "the installer did not write the new files" }
 $after = (Get-Content $json -Raw | ConvertFrom-Json)
-$autostartAfter = (Get-ItemProperty "HKCU:\Software\Microsoft\Windows\CurrentVersion\Run" -ErrorAction SilentlyContinue).Scatterbrain
+$autostartAfter = Autostart
 # the relaunched copy may write the file again, so compare the content without window positions
 function Content($d) { $d.topics | ForEach-Object { $_.PSObject.Properties.Remove("position"); $_ } | ConvertTo-Json -Depth 20 -Compress }
 if ((Content $before) -ne (Content $after)) { throw "the data file changed during the upgrade" }
@@ -388,4 +388,7 @@ foreach ($dpi in 125, 150) {
 Stop-Process -Name scatterbrain -Force -ErrorAction SilentlyContinue
 Start-Sleep -Seconds 2
 if (Test-Path $un) { Start-Process -FilePath $un -ArgumentList "/S" -Wait }
+for ($i = 0; (Autostart) -and $i -lt 20; $i++) { Start-Sleep -Milliseconds 500 }
+if (Autostart) { throw "the uninstaller left the login task behind" }
+$global:LASTEXITCODE = 0   # the query for the missing task set it
 Write-Host "Uninstalled"

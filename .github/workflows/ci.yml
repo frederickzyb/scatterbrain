@@ -106,3 +106,45 @@ jobs:
         with:
           name: update
           path: update/
+
+  repeat:
+    needs: build
+    runs-on: windows-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          name: installer
+          path: installer
+      - name: Repeating steps over midnight, export and import, the intro with slow frames
+        shell: pwsh
+        run: ./.github/repeat.ps1 -Installer (Get-ChildItem installer/*.exe)[0].FullName
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: repeat
+          path: repeat/
+
+  login:
+    needs: build
+    runs-on: windows-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          name: installer
+          path: installer
+      # the last release that started through the Run key
+      - run: gh release download v1.3.0 -p "*_x64-setup.exe" -D previous
+        env:
+          GH_TOKEN: ${{ github.token }}
+      - name: Start at a fresh login of a standard user
+        shell: pwsh
+        run: ./.github/login.ps1 -Installer (Get-ChildItem installer/*.exe)[0].FullName -Previous (Get-ChildItem previous/*.exe)[0].FullName
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: login
+          path: login/

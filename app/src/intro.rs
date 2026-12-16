@@ -29,11 +29,7 @@ fn after(d: Duration, f: impl FnOnce() + 'static) {
 }
 
 /// Ask `ready` every `every` until it agrees, then go on.
-fn when(
-    mut ready: impl FnMut() -> bool + 'static,
-    every: Duration,
-    then: impl FnOnce() + 'static,
-) {
+fn when(mut ready: impl FnMut() -> bool + 'static, every: Duration, then: impl FnOnce() + 'static) {
     if ready() {
         then()
     } else {

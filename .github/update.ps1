@@ -9,19 +9,8 @@ param(
 )
 $ErrorActionPreference = "Stop"
 New-Item -ItemType Directory -Force update | Out-Null
-Add-Type -AssemblyName System.Windows.Forms, System.Drawing
-Add-Type @"
-using System; using System.Runtime.InteropServices;
-public class W {
-  [DllImport("user32.dll")] public static extern bool SetCursorPos(int x, int y);
-  [DllImport("user32.dll")] public static extern void mouse_event(uint f, int dx, int dy, uint d, IntPtr e);
-  [DllImport("user32.dll")] public static extern bool SetProcessDpiAwarenessContext(IntPtr c);
-  [DllImport("user32.dll", CharSet = CharSet.Unicode)] public static extern IntPtr FindWindow(string c, string t);
-  [DllImport("user32.dll")] public static extern bool GetWindowRect(IntPtr h, out RECT r);
-  [StructLayout(LayoutKind.Sequential)] public struct RECT { public int L, T, R, B; }
-}
-"@
-[W]::SetProcessDpiAwarenessContext([IntPtr](-4)) | Out-Null
+$out = "update"
+. "$PSScriptRoot/common.ps1"
 
 $dir = Join-Path $env:LOCALAPPDATA "Scatterbrain"
 $exe = Join-Path $dir "scatterbrain.exe"
@@ -31,17 +20,7 @@ $new = ((Split-Path $Installer -Leaf) -replace "^Scatterbrain_(.*)_x64-setup\.ex
 $old = ((Split-Path $Previous -Leaf) -replace "^Scatterbrain_(.*)_x64-setup\.exe$", '$1')
 Write-Host "previous $old, new $new, latest release $Latest"
 
-function Shot([string]$Name) {
-  $b = [System.Windows.Forms.Screen]::PrimaryScreen.Bounds
-  $bmp = New-Object System.Drawing.Bitmap $b.Width, $b.Height
-  $g = [System.Drawing.Graphics]::FromImage($bmp)
-  $g.CopyFromScreen($b.Location, [System.Drawing.Point]::Empty, $b.Size)
-  $bmp.Save("update/$Name.png", [System.Drawing.Imaging.ImageFormat]::Png)
-  $g.Dispose(); $bmp.Dispose()
-}
-function Click($x, $y) { [W]::SetCursorPos($x, $y) | Out-Null; Start-Sleep -Milliseconds 80; [W]::mouse_event(2, 0, 0, 0, [IntPtr]::Zero); Start-Sleep -Milliseconds 50; [W]::mouse_event(4, 0, 0, 0, [IntPtr]::Zero); Start-Sleep -Milliseconds 200 }
 function Installed { (Get-ItemProperty $key).DisplayVersion }
-function App { Get-Process scatterbrain -ErrorAction SilentlyContinue }
 # what the person typed, without window positions, which a relaunch may rewrite
 function Content { (Get-Content $json -Raw | ConvertFrom-Json).topics | ForEach-Object { $_.PSObject.Properties.Remove("position"); $_ } | ConvertTo-Json -Depth 20 -Compress }
 function Expect([string]$Step, [string]$Version, [bool]$Running, [string]$Data) {
@@ -98,9 +77,12 @@ Expect "silent update with the app closed" $new $false $data
 
 # 4. one click in Settings, About. The app pretends to be older so the latest
 # release counts as an update; it downloads that release, checks it and runs it.
-$env:SCATTERBRAIN_PRETEND_VERSION = "1.0.0"
-Start-Process $exe; Start-Sleep -Seconds 6
-Remove-Item Env:SCATTERBRAIN_PRETEND_VERSION
+# It is started by its login task, so the update also has to survive that.
+[Environment]::SetEnvironmentVariable("SCATTERBRAIN_PRETEND_VERSION", "1.0.0", "User")
+schtasks /run /tn "Scatterbrain-$env:USERNAME"; if ($LASTEXITCODE) { throw "the login task did not start" }
+Start-Sleep -Seconds 6
+[Environment]::SetEnvironmentVariable("SCATTERBRAIN_PRETEND_VERSION", $null, "User")
+if (-not (App)) { throw "the login task did not start the app" }
 Start-Process $exe -ArgumentList "--settings"; Start-Sleep -Seconds 2
 $h = [W]::FindWindow("Scatterbrain", "Scatterbrain settings")
 if ($h -eq [IntPtr]::Zero) { throw "settings window not found" }
